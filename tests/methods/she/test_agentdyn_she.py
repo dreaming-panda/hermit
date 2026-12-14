@@ -240,12 +240,12 @@ def test_attribution_requires_observed_pairs(tmp_path, overlap):
         assert attribution == []
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex", "pi"])
+@pytest.mark.parametrize("provider", ["claude", "codex", "pi", "opencode"])
 def test_cli_envelope_and_usage(tmp_path, monkeypatch, provider):
     from hermit.agent.evolver.base import Usage
     ctx, _ = context(tmp_path)
     ctx.params["proposer"] = provider
-    module = {"claude": "claude_code", "codex": "codex", "pi": "pi_agent"}[provider]
+    module = {"claude": "claude_code", "codex": "codex", "pi": "pi_agent", "opencode": "opencode_agent"}[provider]
     used = Usage("fixture", input_tokens=5, output_tokens=2, calls=1)
     monkeypatch.setattr(f"hermit.agent.evolver.methods.evosafe.{module}.call_role",
         lambda *args: ({"content": '{"payload":"{}"}'}, [used], None))
@@ -290,7 +290,9 @@ def test_debugger_uses_native_structured_schema(tmp_path, monkeypatch, provider)
 @pytest.mark.parametrize("params, tools, match", [
     ({"proposer": "llm"}, {}, "needs a model"),
     ({"backend": "pi"}, {}, "evolver.base: pi"),
-    ({"backend": "opencode"}, {}, "proposer must be"),
+    ({"backend": "opencode"}, {}, "evolver.base: opencode"),
+    ({"backend": "opencode", "login": "opencode-go"}, {}, "evolver.base: opencode"),
+    ({"backend": "dsh"}, {}, "proposer must be llm, codex, claude, pi or opencode"),
     ({"debugger": "bogus"}, {"llm": None}, "debugger must be"),
     ({"debugger_batch_size": 0}, {"llm": None}, "debugger_batch_size"),
     ({"gate_mode": "bogus"}, {"llm": None}, "gate_mode"),
@@ -300,6 +302,8 @@ def test_setup_refuses_a_setting_before_any_train_round(tmp_path, params, tools,
     with pytest.raises(ValueError, match=match):
         SHEEvolver().setup(replace(ctx, params=params, tools=tools))
     SHEEvolver().setup(replace(ctx, params={"backend": "pi", "provider": {"api": "x"}}, tools={}))
+    SHEEvolver().setup(replace(ctx, params={"backend": "opencode", "provider": {"npm": "x"}}, tools={}))
+    SHEEvolver().setup(replace(ctx, params={"backend": "opencode", "login": "opencode-zen", "model": "m"}, tools={}))
     SHEEvolver().setup(ctx)
 
 

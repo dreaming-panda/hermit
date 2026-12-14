@@ -45,6 +45,7 @@ ChatGPT-login directory and Claude plan for every test, and no copy of the user'
 models), `toy_task.py` (the toy task the Trainer tests run on), `claude_stand.py` (the stand-in `claude` that replays
 `fixtures/claude_streams/`, and the probe for a working bubblewrap, for core's and the methods' Claude tests),
 `pi_stand.py` (the stand-in `pi` that replays `fixtures/pi/`, for the methods' Pi tests),
+`opencode_stand.py` (the stand-in `opencode` that replays `fixtures/opencode/`, for the methods' OpenCode tests),
 `fixtures/` (`pi/`: Pi's recorded streams, read by `core/test_pi_agent.py` and `pi_stand.py`; `opencode/`: OpenCode's,
 read by `core/test_opencode_agent.py`; `dsh/`: DeepSeek Harness's, read by `core/test_dsh_agent.py`; `hermes/`: Hermes
 Agent's, read by `core/test_hermes_agent.py`).

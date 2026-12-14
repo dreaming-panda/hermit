@@ -843,8 +843,9 @@ def test_setup_checks_what_every_step_needs(tmp_path):
     ev.setup(context(ws, 1, dom, tmp_path, backend="claude"))
     ev.setup(context(ws, 1, dom, tmp_path, backend="claude-code"))        # Claude Code's other name, as before
     ev.setup(context(ws, 1, dom, tmp_path, backend="pi"))
+    ev.setup(context(ws, 1, dom, tmp_path, backend="opencode"))
     for other in ("react", "mini-swe-agent", "dsh"):                               # no way to keep its roles read-only
-        with pytest.raises(ValueError, match=f"backend is codex, claude or pi, not '{other}'"):
+        with pytest.raises(ValueError, match=f"backend is codex, claude, pi or opencode, not '{other}'"):
             ev.setup(context(ws, 1, dom, tmp_path, backend=other))
     with pytest.raises(ValueError, match="roles.model on Pi needs roles.binding"):
         ev.setup(context(ws, 1, dom, tmp_path, backend="pi", roles={"model": "m"}))

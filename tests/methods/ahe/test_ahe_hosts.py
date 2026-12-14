@@ -57,7 +57,7 @@ def fixtures(host):
 def test_the_hooks_file_registers_every_event_of_every_host_and_nothing_else():
     hooks = json.loads((TEMPLATE / "hooks.json").read_text())["hooks"]
     assert set(hooks) == set(CODEX.events) | set(CLAUDE.events) == set(wires.PI.events)
-    assert set(wires.HOSTS) == {"codex", "claude-code", "pi", "dsh", "hermes"} and \
+    assert set(wires.HOSTS) == {"codex", "claude-code", "pi", "opencode", "dsh", "hermes"} and \
         wires.HOOK_HOSTS == ("codex", "claude-code")
     for wire in wires.HOSTS.values():
         assert set(wire.flush) <= set(wire.events) and set(wire.specific) <= set(wire.events)
@@ -485,11 +485,13 @@ def test_text_that_cannot_be_encoded_is_escaped_not_a_crash(tmp_path, capsys):
     assert _audit(work)[-1]["error"] is None
 
 
-@pytest.mark.parametrize("host, context_file", [("pi", "AGENTS.md"), ("dsh", "AGENTS.md"), ("hermes", ".hermes.md")])
+@pytest.mark.parametrize("host, context_file", [("pi", "AGENTS.md"), ("opencode", "AGENTS.md"), ("dsh", "AGENTS.md"),
+                                                 ("hermes", ".hermes.md")])
 def test_on_a_host_without_hooks_a_hook_run_by_hand_hands_the_memory_over(tmp_path, host, context_file):
-    """Pi, DeepSeek Harness and Hermes Agent run no hooks: the deployment tells the agent (in its context file) to run
-    each hook command itself, without a payload. The SessionStart one prints the memory; the others have nothing to act on and print nothing. (A host
-    the template has no wire for printed nothing at all, so the memory never reached the session.)"""
+    """Pi, OpenCode, DeepSeek Harness and Hermes Agent run no hooks: the deployment tells the agent (in its context
+    file) to run each hook command itself, without a payload. The SessionStart one prints the memory; the others have
+    nothing to act on and print nothing. (A host the template has no wire for printed nothing at all, so the memory
+    never reached the session.)"""
     import importlib
     prepare = importlib.import_module(f"hermit.hosts.{host}").prepare
     adapter = seed(tmp_path)

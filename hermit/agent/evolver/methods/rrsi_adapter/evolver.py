@@ -14,8 +14,8 @@ What is upstream's code, unchanged (the pinned `rrsi` package): the schedule (rr
 and its summaries (rrsi.history: L_t, T_t, U_t, sigma_t, E_t, g_t, B_t, the rendered rows), the component tags
 (rrsi.components.normalize), the scores (rrsi.evaluate), delta's calibration (rrsi.calibrate), the selection
 (rrsi.selection.select_round), the analyst with its digesters (rrsi.analyst.analyze) and the critic (rrsi.critic.
-review), the last two with `generate` rebound to one session of the proposer's CLI Base Agent (`codex`, `claude` or `pi`)
-per call (roles.py). What
+review), the last two with `generate` rebound to one session of the proposer's CLI Base Agent (`codex`, `claude`, `pi`
+or `opencode`) per call (roles.py). What
 is Hermit's:
 
 1. The evaluation is the Trainer's: one candidate per step (data.step_size covers the training split, k rows per
@@ -418,9 +418,10 @@ class RRSIAdapterEvolver(AgentEvolver):
         """What every step needs, checked once: a broken hyperparameter file or domain, or an unset web_search,
         stops the run here rather than failing each step."""
         _require_rrsi()
-        if ctx.params.get("backend", "codex") not in ("codex", "claude", "claude-code", "pi"):   # roles kept read-only
-            raise ValueError("the RRSI Adapter's proposer and roles are Codex, Claude Code or Pi sessions: "
-                             f"evolver.params.backend is codex, claude or pi, not {ctx.params.get('backend')!r}")
+        if ctx.params.get("backend", "codex") not in ("codex", "claude", "claude-code", "pi", "opencode"):  # read-only
+            raise ValueError("the RRSI Adapter's proposer and roles are Codex, Claude Code, Pi or OpenCode sessions: "
+                             f"evolver.params.backend is codex, claude, pi or opencode, not "
+                             f"{ctx.params.get('backend')!r}")
         if not isinstance(ctx.params.get("web_search"), bool):
             raise ValueError("evolver.params.web_search must be set, true or false")
         role = ctx.params.get("roles") or {}
@@ -431,15 +432,22 @@ class RRSIAdapterEvolver(AgentEvolver):
         if role.get("login") is not None and codex_login.LOGINS.get(role["login"]) != backend:
             # the roles run on the proposer's CLI: refused here, not by every role call
             raise ValueError(f"evolver.params.roles.login: {role['login']} is not the sign-in of backend {backend} "
-                             "(codex: login chatgpt; claude: login claude)")
+                             "(codex: login chatgpt; claude: login claude; opencode: login opencode-go or "
+                             "opencode-zen)")
         if backend == "pi" and role.get("model") is not None and role.get("binding") is None:
             raise ValueError("evolver.params.roles.model on Pi needs roles.binding too: Pi reaches a model through a "
                              "binding, and would otherwise look the name up in its own catalog")
+        login = role["login"] if "login" in role else ctx.params.get("login")    # the roles', or the proposer's
+        if backend == "opencode" and role.get("model") is not None and role.get("binding") is None and \
+                login not in codex_login.OPENCODE_PROVIDERS:
+            raise ValueError("evolver.params.roles.model on OpenCode needs roles.binding too, or a login (roles.login, "
+                             "or the proposer's: opencode-go or opencode-zen): OpenCode reaches a model through a "
+                             "binding or the account's own provider")
         if isinstance(role.get("binding"), dict):        # read at every step (_roles), before its errors count
             from hermit.agent.model.backends import Binding
             try:
                 binding = Binding.from_spec(role["binding"])
-                binding.pi_provider() if backend == "pi" else binding.codex_args()
+                {"pi": binding.pi_provider, "opencode": binding.opencode_provider}.get(backend, binding.codex_args)()
             except ValueError as exc:
                 raise ValueError(f"evolver.params.roles.binding: {exc}") from exc
         cfg = self._cfg(ctx)
@@ -555,8 +563,8 @@ class RRSIAdapterEvolver(AgentEvolver):
         """The roles' sessions: the proposer's Base Agent and its settings (its model, login and effort unless
         `roles` gives the roles' own; with the roles' own model, the proposer's binding, price and the provider
         settings its binding put in `args`, `env` or `provider` are not theirs; `roles.args` replaces the proposer's own
-        arguments, not those provider arguments), read-only (Codex's own sandbox mode; Claude Code's and Pi's by their
-        tools, Roles._session), `role_timeout_s` each. They do not see the run's
+        arguments, not those provider arguments), read-only (Codex's own sandbox mode; Claude Code's, Pi's and
+        OpenCode's by their tools, Roles._session), `role_timeout_s` each. They do not see the run's
         records, the step's output, the proposers' directories or the other calls' (Roles._session; upstream's roles
         see only the text they are given). Each call's prompt, events and reply are kept in the step's output
         (`rrsi_roles/`), its home and working directory in the scratch."""
@@ -574,7 +582,7 @@ class RRSIAdapterEvolver(AgentEvolver):
             provider = provider if list(base.get("args") or [])[:len(provider)] == provider else []
         if role.get("model") is not None:                    # nor its provider arguments
             args = list(base.get("args") or [])[len(provider):]
-            base = {k: v for k, v in base.items() if k not in ("binding", "price", "args")} | (
+            base = {k: v for k, v in base.items() if k not in ("binding", "price", "args", "provider")} | (
                 {"args": args} if args else {})
             base["env"] = {k: v for k, v in (base.get("env") or {}).items() if k not in CLAUDE_ENV}
             provider = []
@@ -589,6 +597,8 @@ class RRSIAdapterEvolver(AgentEvolver):
                 settings["args"] = [*binding.codex_args(), *(role.get("args") or [])]
             elif backend == "pi":
                 settings["provider"] = binding.pi_provider()
+            elif backend == "opencode":
+                settings["provider"] = binding.opencode_provider()
             else:                                            # the proposer's provider settings give way to the roles'
                 own = {k: v for k, v in (settings.get("env") or {}).items() if k not in CLAUDE_ENV}
                 settings["env"] = {**own, **binding.claude_env()}
@@ -1018,10 +1028,10 @@ class RRSIAdapterEvolver(AgentEvolver):
         return cdir
 
     def _session(self, ctx, prompt: str, path: Path, work: Path, session: str | None, log: Path) -> StepResult:
-        """One proposer session (or a resumed one) of the `codex`, `claude` or `pi` Base Agent, in the variant's working
-        directory (its candidate under adapter/, its context under context/) and the task description, nothing else the
-        run keeps (a view of the run's sandbox), the Trainer's allowed tools, and its event log at `log`. Its home is
-        the variant's own: a later variant never reads an earlier one's sessions."""
+        """One proposer session (or a resumed one) of the `codex`, `claude`, `pi` or `opencode` Base Agent, in the
+        variant's working directory (its candidate under adapter/, its context under context/) and the task
+        description, nothing else the run keeps (a view of the run's sandbox), the Trainer's allowed tools, and its
+        event log at `log`. Its home is the variant's own: a later variant never reads an earlier one's sessions."""
         params = ctx.params
         backend = params.get("backend", "codex")
         home = work / f".{backend}-home"

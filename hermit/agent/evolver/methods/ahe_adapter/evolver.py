@@ -2,7 +2,7 @@
 8b2a55d, `evolve.py`) as an Evolver on the `ahe` template, confined to the adapter (the acting agent is fixed).
 
 On the agent layers (docs/framework/agent-layers.md) both of its agents are Layer 3 over the Evolver's CLI Base Agent
-(`codex`, `claude` or `pi`, `backend`): the
+(`codex`, `claude`, `pi` or `opencode`, `backend`): the
 Evolve Agent is AgentEvolver's session (the prompt on stdin, the run's sandbox, `check_spec` as its only tool), and
 the Agent Debugger is one call of the same Base Agent per attempt of each task (debugger.py), with the Evolve Agent's
 settings (the login and its plan, web search, the isolation, the price) and its own model, clock and home.
@@ -236,9 +236,10 @@ class AHEAdapterEvolver(AgentEvolver):
     supports_resume = False          # a fresh CLI session per step, as run_evolve_agent builds a new agent each loop
 
     def setup(self, ctx: Context) -> None:
-        if ctx.params.get("backend", "codex") not in ("codex", "claude", "pi"):
+        if ctx.params.get("backend", "codex") not in ("codex", "claude", "pi", "opencode"):
             raise ValueError("the AHE Adapter's Evolve Agent and Agent Debugger are sessions of a CLI Base Agent: "
-                             f"evolver.params.backend is codex, claude or pi, not {ctx.params.get('backend')!r}")
+                             f"evolver.params.backend is codex, claude, pi or opencode, not "
+                             f"{ctx.params.get('backend')!r}")
         if not isinstance(ctx.params.get("web_search"), bool):
             raise ValueError("evolver.params.web_search must be set, true or false")
         from hermit.agent.evolver.methods.ahe_adapter import debugger as D

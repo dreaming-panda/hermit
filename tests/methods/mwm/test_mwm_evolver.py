@@ -159,10 +159,10 @@ def test_a_learner_on_a_cli_mwm_is_set_up_for_passes_the_backend_check(name):
 
 @pytest.mark.parametrize("name", ["react", "mini-swe-agent", "dsh"])
 def test_a_learner_on_a_cli_mwm_is_not_set_up_for_is_refused_at_setup(tmp_path, monkeypatch, name):
-    """From the config through the Trainer: mwm's sessions are set up for Codex, Claude Code and Pi (each one's way to its
-    model, home and sign-in). The run stops at setup, naming the backends it takes, before any step."""
+    """From the config through the Trainer: mwm's sessions are set up for Codex, Claude Code, Pi and OpenCode (each
+    one's way to its model, home and sign-in). The run stops at setup, naming the backends it takes, before any step."""
     trainer = Trainer(Config.load(make(tmp_path, monkeypatch), [f"evolver.params.backend={name}"]), log=lambda *_: None)
-    with pytest.raises(SystemExit, match=f"backend is codex, claude or pi, not '{name}'"):
+    with pytest.raises(SystemExit, match=f"backend is codex, claude, pi or opencode, not '{name}'"):
         trainer.train()
     assert not (tmp_path / "runs" / "mwm-test" / "steps.jsonl").exists()
 

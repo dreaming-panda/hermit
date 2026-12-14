@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 
+from hermit.agent.base.login import opencode_model_problem
 from hermit.agent.evolver.methods.evosafe.cli_roles import proposer as role_backend
 from hermit.agent.evolver.base import Evolver, StepResult
 from hermit.agent.evolver.methods.evosafe.codex import propose as codex_propose
@@ -29,11 +30,14 @@ class EvoSafeEvolver(Evolver):
         if not ids or len(set(ids)) != len(ids):
             return StepResult("failed", "provide unique fixed eval_task_ids or a validation split")
         proposer = role_backend(ctx.params)
-        if proposer not in {"llm", "codex", "claude", "pi"}:
-            return StepResult("failed", "proposer must be llm, codex, claude or pi")
+        if proposer not in {"llm", "codex", "claude", "pi", "opencode"}:
+            return StepResult("failed", "proposer must be llm, codex, claude, pi or opencode")
         if proposer == "pi" and not ctx.params.get("provider"):
             return StepResult("failed", "proposer pi takes its model from evolver.base: pi and evolver.model (a "
                                         "<backend>/<model> reference)")
+        problem = opencode_model_problem(ctx.params, "proposer opencode") if proposer == "opencode" else None
+        if problem:
+            return StepResult("failed", problem)
         if proposer == "llm" and "llm" not in ctx.tools:
             return StepResult("failed", "configure the run's llm tool for defense proposals")
         search_mode = ctx.params.get("search_mode", "single")
@@ -62,10 +66,11 @@ class EvoSafeEvolver(Evolver):
                  (ws.adapter / ".hermit" / "EVOLVER.md").read_text()},
                 {"role": "user", "content": json.dumps({"files": files, "parent_metrics": parent,
                  "previous_trials": prior, "evidence": evidence})}]
-            if proposer in ("codex", "claude", "pi"):
-                from hermit.agent.evolver.methods.evosafe import claude_code, pi_agent
+            if proposer in ("codex", "claude", "pi", "opencode"):
+                from hermit.agent.evolver.methods.evosafe import claude_code, opencode_agent, pi_agent
                 from hermit.agent.evolver.methods.evosafe.codex import proposal_schema
-                call = {"claude": claude_code.call_role, "pi": pi_agent.call_role}.get(proposer)
+                call = {"claude": claude_code.call_role, "pi": pi_agent.call_role,
+                        "opencode": opencode_agent.call_role}.get(proposer)
                 response, usage, error = (codex_propose(ctx, messages) if proposer == "codex"
                                           else call(ctx, messages, proposal_schema(), "proposal"))
                 if error:

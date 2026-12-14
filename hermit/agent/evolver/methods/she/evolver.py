@@ -6,6 +6,7 @@ import shutil
 import os
 from contextlib import contextmanager
 
+from hermit.agent.base.login import opencode_model_problem
 from hermit.agent.evolver.base import Evolver, StepResult, FinalResult, ask
 from hermit.agent.evolver.methods.she.runtime import ARTIFACTS, SHE_REVISION, require_she
 from hermit.agent.evolver.methods.evosafe.evidence import read_messages, summarize_case
@@ -85,8 +86,8 @@ def call_model(ctx, messages, name, usage, schema=None):
         response = (ask(ctx.agent, messages, **sampling) if ctx.agent is not None
                     else ctx.tools["llm"](messages=messages, **sampling))
         return response["content"]
-    if proposer not in {"codex", "claude", "pi"}:
-        raise ValueError("proposer must be llm, codex, claude or pi")
+    if proposer not in {"codex", "claude", "pi", "opencode"}:
+        raise ValueError("proposer must be llm, codex, claude, pi or opencode")
     # A string envelope lets the two CLIs enforce JSON output without narrowing
     # SHE's upstream patch language. The inner JSON is validated by SHE itself.
     envelope = schema is None
@@ -99,6 +100,8 @@ def call_model(ctx, messages, name, usage, schema=None):
         from hermit.agent.evolver.methods.evosafe.codex import call_role
     elif proposer == "pi":
         from hermit.agent.evolver.methods.evosafe.pi_agent import call_role
+    elif proposer == "opencode":
+        from hermit.agent.evolver.methods.evosafe.opencode_agent import call_role
     else:
         from hermit.agent.evolver.methods.evosafe.claude_code import call_role
     response, used, error = call_role(ctx, messages, schema, name)
@@ -217,13 +220,17 @@ class SHEEvolver(Evolver):
         """A setting the first round would reach only after its TRAIN episodes is refused here."""
         params = ctx.params
         proposer = params.get("backend") or params.get("proposer", "llm")
-        if proposer not in {"llm", "direct", "codex", "claude", "pi"}:
-            raise ValueError("proposer must be llm, codex, claude or pi")
+        if proposer not in {"llm", "direct", "codex", "claude", "pi", "opencode"}:
+            raise ValueError("proposer must be llm, codex, claude, pi or opencode")
         if proposer == "pi" and not params.get("provider"):
             raise ValueError("proposer pi takes its model from evolver.base: pi and evolver.model (a "
                              "<backend>/<model> reference)")
+        problem = opencode_model_problem(params, "proposer opencode") if proposer == "opencode" else None
+        if problem:
+            raise ValueError(problem)
         if proposer in ("llm", "direct") and ctx.agent is None and "llm" not in ctx.tools:
-            raise ValueError("the SHE learner needs a model: set the run's llm, or evolver.base (codex, claude or pi)")
+            raise ValueError("the SHE learner needs a model: set the run's llm, or evolver.base (codex, claude, pi or "
+                             "opencode)")
         if params.get("debugger", "llm") not in {"llm", "deterministic"}:
             raise ValueError("debugger must be llm or deterministic")
         if not 1 <= int(params.get("debugger_batch_size", 1)) <= 16:

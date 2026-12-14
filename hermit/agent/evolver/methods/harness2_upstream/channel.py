@@ -65,12 +65,15 @@ class FrameworkProposer(Proposer):
         upstream's command (stdin mission, its system prompt, one JSON result, its tools, no session kept); `codex`
         with `params.backend: codex` (a model only Codex reaches: a ChatGPT login), the mission on stdin, the system
         text as its developer instructions, its own sandbox off inside the run's; `pi` with `params.backend: pi`, on
-        the bound model. Each has its own config directory, runs in the run's sandbox with the session directory
+        the bound model; `opencode` with `params.backend: opencode`, on the bound model or the user's OpenCode
+        account. Each has its own config directory, runs in the run's sandbox with the session directory
         writable, and is stopped at `wall` or by the Trainer."""
         if self.params.get("backend") == "codex":
             return self._codex_cli(cwd, mission, system, wall)
         if self.params.get("backend") == "pi":
             return self._pi_cli(cwd, mission, system, wall)
+        if self.params.get("backend") == "opencode":
+            return self._opencode_cli(cwd, mission, system, wall)
         home = Path(cwd) / ".claude-home"
         stdin = mission
         if system and len(system) > SYSTEM_ARG_MAX:
@@ -166,9 +169,34 @@ class FrameworkProposer(Proposer):
             mission, environment=placed(Path(cwd), self.sandbox))
         return self._reply("pi", result, err, wall)
 
+    def _opencode_cli(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
+        """The session on OpenCode: the `opencode` Base Agent on the bound model (its config's provider) or on the
+        user's OpenCode account (`login: opencode-go` or `opencode-zen`, the model by OpenCode's name), the mission on
+        stdin, upstream's system text as its instructions, OpenCode's own tools (read, glob, grep, shell, edit, write)
+        inside the run's sandbox, its session kept only in the session directory's home."""
+        from hermit.agent.base.cli import EFFORTS
+        own = {k: str(v) for k, v in (self.params.get("env") or {}).items()}
+        err = Path(cwd) / ".session.err"
+        key = (self.params.get("binding") or {}).get("api_key_env")          # upstream drops Anthropic's for Claude
+        settings = {"web_search": False, "bin": self.params.get("claude_bin") or "opencode", "stdin": True,
+                    "effort": EFFORTS.get(self.spec.effort, self.spec.effort),     # Claude Code's max: xhigh
+                    "model": self.params.get("model") or self.spec.model, "binding": self.params.get("binding"),
+                    "provider": self.params.get("provider"), "login": self.params.get("login"),
+                    "plan_dir": self.params.get("plan_dir"), "plan_max_wait_s": self.params.get("plan_max_wait_s"),
+                    "price": self.params.get("price"), "args": self.params.get("args"),
+                    "append_system_prompt": system or None,
+                    "home": Path(cwd) / ".opencode-home", "home_files": [], "log": Path(cwd) / ".session.out",
+                    "stderr_log": err, "env": {**QUIET, **own}, "env_drop": sorted(set(_DROP_ENV) - {key}),
+                    "writable": [Path(cwd)], "timeout_s": wall, "cancel": self.cancel}
+        settings = {k: v for k, v in settings.items() if v is not None or k == "plan_max_wait_s" and k in self.params}
+        result = make("opencode", settings).run(mission, environment=placed(Path(cwd), self.sandbox))
+        if result.extra.get("login_failed"):
+            raise LoginFailed(f"a Harness² session: {result.extra.get('failure')}")
+        return self._reply("opencode", result, err, wall)
+
     def _reply(self, program: str, result, err: Path, wall: int) -> tuple[str, float, str]:
-        """(reply, cost, problem) of a Codex or Pi session. Its usage is kept for the step, a failed, stopped or timed
-        out session's too; a reply cut at the output limit is no reply."""
+        """(reply, cost, problem) of a Codex, Pi or OpenCode session. Its usage is kept for the step, a failed, stopped
+        or timed out session's too; a reply cut at the output limit is no reply."""
         with self._usage_lock:
             self.usages.extend(result.usage)
         if result.extra["cancelled"]:

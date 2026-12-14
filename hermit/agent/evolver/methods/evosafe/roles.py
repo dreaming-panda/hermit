@@ -14,7 +14,7 @@ from .cli_roles import CLI_PROPOSERS, proposer as role_backend
 from hermit.agent.evolver.base import StepResult
 from .codex import call_role, proposal_schema
 from .contract import aggregate, completed, injected as is_injected, qualifying_gain, verdict
-from . import claude_code, pi_agent
+from . import claude_code, opencode_agent, pi_agent
 from .evidence import result_evidence, failure_packet
 from .experience import TrainingExperience
 
@@ -310,7 +310,8 @@ def invoke_role(ctx, role, payload, schema, name, usage, *, retries=None):
     (ctx.workspace.output / (name + '-input.json')).write_text(json.dumps(messages, indent=2))
     proposer = role_backend(ctx.params)
     if proposer in CLI_PROPOSERS:
-        call = {'codex': call_role, 'claude': claude_code.call_role, 'pi': pi_agent.call_role}[proposer]
+        call = {'codex': call_role, 'claude': claude_code.call_role, 'pi': pi_agent.call_role,
+                'opencode': opencode_agent.call_role}[proposer]
         # Transient CLI/API failures get a bounded number of fresh attempts;
         # a refusal or a cancellation is never retried.
         for attempt in range(int(ctx.params.get('role_retries', 0) if retries is None else retries) + 1):

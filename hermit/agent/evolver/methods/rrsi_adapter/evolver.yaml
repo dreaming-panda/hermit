@@ -7,7 +7,8 @@ description: RRSI (Xia et al., arXiv:2609.24972; google-research/rrsi) on the Tr
 class: evolver.py:RRSIAdapterEvolver
 needs: []
 params:
-  backend: codex             # the proposer: codex, claude or pi (upstream: Claude Opus 4.8 in its own JSON-action loop)
+  backend: codex             # the proposer: codex, claude, pi or opencode (upstream: Claude Opus 4.8 in its own
+                             # JSON-action loop)
   prompt: PROPOSE.md         # the proposer's prompt (placeholders filled per variant)
   args: []                   # extra arguments for the proposer's CLI, e.g. codex `-c key=value` pairs
   model: null                # the proposer's model, `<backend>/<model id>`, or the CLI's model name with `login`

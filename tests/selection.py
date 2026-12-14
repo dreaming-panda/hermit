@@ -75,9 +75,10 @@ SHARED = ["hermit/agent/__init__.py", "hermit/agent/base/*", "hermit/environment
           "tests/toy_task.py", "tests/selection.py",
           "tests/pi_stand.py", "tests/fixtures/pi/*",                   # the Pi stand-in: the methods'
           "tests/claude_stand.py", "tests/fixtures/claude_streams/*",   # the Claude stand-in: core's and the methods'
+          "tests/opencode_stand.py", "tests/fixtures/opencode/*",       # the OpenCode stand-in: the methods'
           ".github/workflows/tests.yml"]                    # how CI runs them: a change to it runs them all
 # the rest of the framework, the templates no method group owns, the documentation's examples: the core group
-CORE = ["hermit/*", "tests/core/*", "tests/fixtures/opencode/*", "tests/fixtures/dsh/*", "tests/fixtures/hermes/*",
+CORE = ["hermit/*", "tests/core/*", "tests/fixtures/dsh/*", "tests/fixtures/hermes/*",
         "docs/_examples/*"]
 # nothing to run: documentation, and files no test reads
 NONE = ["docs/*", "*.md", "tests/README.md", "LICENSE", "NOTICE", ".github/*", ".agents/*", "assets/*", ".gitignore"]

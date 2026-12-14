@@ -16,10 +16,10 @@ tests/fixtures/ahe_hosts/ holds real payloads of those runs, which tests/methods
 the wires, and the same file re-runs both CLIs on a scripted model when they are installed and `--integration` is
 given.
 
-Pi, DeepSeek Harness and Hermes Agent read no hook file: their deployments list the hook commands in their context
-file (AGENTS.md, Hermes's .hermes.md) for the agent to run by hand. Run so, with no payload (the `pi`, `dsh` and
-`hermes` wires), session_start still hands over the memory; the other hooks have no tool call, prompt or stop to act
-on.
+Pi, OpenCode, DeepSeek Harness and Hermes Agent read no hook file: their deployments list the hook commands in their
+context file (AGENTS.md, Hermes's .hermes.md) for the agent to run by hand. Run so, with no payload (the `pi`,
+`opencode`, `dsh` and `hermes` wires), session_start still hands over the memory; the other hooks have no tool call,
+prompt or stop to act on.
 
 Stdlib only, beside hook_runner.py in the adapter's copy: nothing of the framework is installed where the agent runs.
 """
@@ -481,6 +481,12 @@ class Pi(Wire):
     tool_kinds = ClaudeCode.tool_kinds
 
 
+class OpenCode(Pi):
+    """OpenCode runs no hook file of a project either: its deployment lists each hook command in AGENTS.md, as Pi's
+    does, and a command run so has no payload."""
+    name, label = "opencode", "OpenCode"
+
+
 class Dsh(Pi):
     """DeepSeek Harness runs no hook file of its own either: its deployment lists each hook command in AGENTS.md, as
     Pi's does, and a command run so has no payload."""
@@ -493,8 +499,9 @@ class Hermes(Pi):
     name, label = "hermes", "Hermes Agent"
 
 
-CODEX, CLAUDE_CODE, PI, DSH, HERMES = Codex(), ClaudeCode(), Pi(), Dsh(), Hermes()
-HOSTS = {CODEX.name: CODEX, CLAUDE_CODE.name: CLAUDE_CODE, PI.name: PI, DSH.name: DSH, HERMES.name: HERMES}
+CODEX, CLAUDE_CODE, PI, OPENCODE, DSH, HERMES = Codex(), ClaudeCode(), Pi(), OpenCode(), Dsh(), Hermes()
+HOSTS = {CODEX.name: CODEX, CLAUDE_CODE.name: CLAUDE_CODE, PI.name: PI, OPENCODE.name: OPENCODE, DSH.name: DSH,
+         HERMES.name: HERMES}
 HOOK_HOSTS = (CODEX.name, CLAUDE_CODE.name)               # the hosts that run the hooks themselves
 
 

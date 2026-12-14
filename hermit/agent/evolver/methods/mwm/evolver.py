@@ -5,11 +5,11 @@ task's pipeline), and the task's evidence store holds their records in the nativ
 the native wrapper ran after a block:
 
 1. maintenance on the adapter (journal roll, docket caps, gate advice, memory index; prompt.prepare_session);
-2. one session of the learner's CLI (`backend`: codex, as natively, claude or pi) with the native session prompt
-   (prompt.build_prompt), started in the adapter directory with the native mounts (the world model at /w, read-only
-   at /world-model; /evidence, /environment, /skills, /patterns), in its own network namespace (it reaches its model
-   (the meter, or a login's hosts), the session's tool server with the venue's channels, the MW_TOOLSRV gate and
-   sandbox.evolver.allowed_hosts; every session measures that first);
+2. one session of the learner's CLI (`backend`: codex, as natively, claude, pi or opencode) with the native session
+   prompt (prompt.build_prompt), started in the adapter directory with the native mounts (the world model at /w,
+   read-only at /world-model; /evidence, /environment, /skills, /patterns), in its own network namespace (it reaches
+   its model (the meter, or a login's hosts), the session's tool server with the venue's channels, the MW_TOOLSRV gate
+   and sandbox.evolver.allowed_hosts; every session measures that first);
 3. executable admission (prompt.finalize: every tool's own test, failures parked in tools/_rejected/);
 4. the native retry: a session that produced nothing and did not time out is run once more.
 
@@ -30,9 +30,10 @@ venue texts (contract/<slot>.md, delegation, host.json, environment/) are the `d
 (default task-info/mwm/; see deployment.py for what the method fixes itself).
 
 Parameters (evolver.params):
-  backend                      the learner's CLI: codex (default), claude or pi
+  backend                      the learner's CLI: codex (default), claude, pi or opencode
   model, args, home, price,    as for the built-in codex and claude Evolvers (args carries Codex's provider and
-  login, effort, env           reasoning settings; a binding's Claude Code provider settings come in env, Pi's in provider), with
+  login, effort, env           reasoning settings; a binding's Claude Code provider settings come in env, Pi's and
+                               OpenCode's in provider; login: chatgpt, claude, opencode-go or opencode-zen), with
                                plan_dir, plan_max_wait_s, plan_rerun and usage_credits for a login's plan
   evidence                     the run's evidence store (required; must be among evolver_access.environment)
   deployment                   the venue's texts for MWM, relative to the run config (default: task-info/mwm)
@@ -240,7 +241,7 @@ class MwmEvolver(Evolver):
         """The CLI Base Agent's settings for one learner session: the CLI as natively (Codex's own sandbox off, every
         variable for its commands, a fresh home, the session's clock), inside the native mounts, told /w as its
         working directory, the channels' JSON entrance as MW_TOOLSRV (the venue's shell client). `login` and `effort`
-        are the model's; a binding's Claude Code provider settings come in `env`, Pi's in `provider`."""
+        are the model's; a binding's Claude Code provider settings come in `env`, Pi's and OpenCode's in `provider`."""
         from hermit.agent.base.cli import PI_PARAMS
         params = ctx.params
         if not isinstance(params.get("web_search"), bool):
@@ -459,9 +460,10 @@ class MwmEvolver(Evolver):
 
     # ------------------------------------------------------------------ steps
     def setup(self, ctx: Context) -> None:
-        if ctx.params.get("backend", "codex") not in ("codex", "claude", "claude-code", "pi"):   # its sessions' CLIs
-            raise ValueError("the mwm Evolver's learner is a Codex, Claude Code or Pi session: evolver.params.backend "
-                             f"is codex, claude or pi, not {ctx.params.get('backend')!r}")
+        if ctx.params.get("backend", "codex") not in ("codex", "claude", "claude-code", "pi", "opencode"):   # its CLIs
+            raise ValueError("the mwm Evolver's learner is a Codex, Claude Code, Pi or OpenCode session: "
+                             f"evolver.params.backend is codex, claude, pi or opencode, not "
+                             f"{ctx.params.get('backend')!r}")
         if "network_isolation" in ctx.params:
             raise ValueError("evolver.params.network_isolation was removed: the learner runs in the run's evolver "
                              "sandbox, whose network reaches only its models, the tool endpoint and "

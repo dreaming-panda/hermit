@@ -88,16 +88,19 @@ class Harness2UpstreamEvolver(Evolver):
 
     def setup(self, ctx) -> None:
         context = _upstream()[0]
-        if ctx.params.get("proposer") is None and ctx.params.get("backend") not in ("claude", "codex", "pi"):
-            raise ValueError("harness2_upstream runs its sessions as Claude Code, Codex or Pi: set params.backend: "
-                             "claude, codex or pi")
+        if ctx.params.get("proposer") is None and \
+                ctx.params.get("backend") not in ("claude", "codex", "pi", "opencode"):
+            raise ValueError("harness2_upstream runs its sessions as Claude Code, Codex, Pi or OpenCode: set "
+                             "params.backend: claude, codex, pi or opencode")
         login = ctx.params.get("login")
         if ctx.params.get("proposer") is None and login is not None:
             # refused here, not by every session: upstream turns a session's error into the starting harness
             backend = ctx.params.get("backend")
-            if login != {"claude": "claude", "codex": "chatgpt"}.get(backend):
+            from hermit.agent.base.login import OWN_LOGINS
+            if login not in OWN_LOGINS.get(backend, ()):
                 raise ValueError(f"evolver.params.login: {login} is not the sign-in of backend {backend} "
-                                 f"(claude: login claude; codex: login chatgpt)")
+                                 f"(claude: login claude; codex: login chatgpt; opencode: login opencode-go or "
+                                 f"opencode-zen)")
             model = str(ctx.params.get("model") or "")
             if not model or "/" in model or ctx.params.get("binding"):
                 raise ValueError(f"with login: {login}, evolver.params.model is the CLI's model name (not empty, not a "
@@ -116,6 +119,11 @@ class Harness2UpstreamEvolver(Evolver):
             problem = Pi.effort_problem(str(ctx.params.get("effort") or "medium"), ctx.params["provider"])
             if problem:
                 raise ValueError(f"evolver.params.effort: {problem}")
+        from hermit.agent.base.login import opencode_model_problem
+        problem = opencode_model_problem(ctx.params, "harness2_upstream on OpenCode") \
+            if ctx.params.get("proposer") is None and ctx.params.get("backend") == "opencode" else None
+        if problem:      # refused here, not by every session: upstream turns a session's error into the starting harness
+            raise ValueError(problem)
         if ctx.params.get("library_from"):
             _markers(context, ctx.params.get("verdict_markers"))
             self._import_library(_path(ctx.params["library_from"], ctx.base), ctx.workspace, ctx.params, ctx.base,
@@ -232,15 +240,15 @@ class Harness2UpstreamEvolver(Evolver):
         return reason or "stopped"
 
     def _claude(self, ws, backend: str | None = None) -> str:
-        """The sessions' CLI binary (Claude Code, or Codex or Pi with `backend: codex` or `pi`), pinned for the whole
-        run (it updates itself): `params.claude_bin` (a copy the launcher made), else its versioned path, kept in
-        state."""
+        """The sessions' CLI binary (Claude Code, or Codex, Pi or OpenCode with `backend: codex`, `pi` or `opencode`),
+        pinned for the whole run (it updates itself): `params.claude_bin` (a copy the launcher made), else its
+        versioned path, kept in state."""
         if self._pinned_bin:
             return self._pinned_bin
         pin = ws.state / "claude_bin.txt"
         if pin.is_file() and Path(pin.read_text().strip()).is_file():
             return pin.read_text().strip()
-        program = backend if backend in ("codex", "pi") else "claude"
+        program = backend if backend in ("codex", "pi", "opencode") else "claude"
         found = shutil.which(program)
         path = os.path.realpath(found) if found else program
         pin.write_text(path + "\n")
@@ -331,7 +339,7 @@ class Harness2UpstreamEvolver(Evolver):
             if not (a and b and a.is_file() and b.is_file() and filecmp.cmp(a, b, shallow=False)):
                 differ.append(key)
         pin = run / "workspace" / "state" / "claude_bin.txt"
-        program = params.get("backend") if params.get("backend") in ("codex", "pi") else "claude"
+        program = params.get("backend") if params.get("backend") in ("codex", "pi", "opencode") else "claude"
         found = shutil.which(program)                    # as _claude pins it: the bare name when it is not installed
         mine = params.get("claude_bin") or (os.path.realpath(found) if found else program)
         other = theirs.get("claude_bin") or (pin.read_text().strip() if pin.is_file() else "")

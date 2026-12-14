@@ -1,4 +1,4 @@
-"""EvoSafe's role orchestration over the shared CLI Base Agents (`codex`, `claude`, `pi`).
+"""EvoSafe's role orchestration over the shared CLI Base Agents (`codex`, `claude`, `pi`, `opencode`).
 
 Each role is one fresh session of the configured CLI through `make(backend, settings).run(...)`; the Base Agent
 owns the process, the login plan, the timeout, cancellation and usage. The structured answer is checked here,
@@ -17,7 +17,7 @@ from .experience import role_tools
 CLI_SETTINGS = ("model", "binding", "login", "login_root", "plan_dir", "plan_max_wait_s", "plan_rerun", "usage_credits",
                 "effort", "codex_sandbox", "permission_mode", "shell_env", "project_doc_max_bytes",
                 "home_files", "args", "env", "env_drop", "price", "timeout_s", "bin", *PI_PARAMS)
-CLI_PROPOSERS = ("codex", "claude", "pi")
+CLI_PROPOSERS = ("codex", "claude", "pi", "opencode")
 
 # Provider messages that mean the role request itself was refused (stop, never retried).
 REFUSAL = ("usage policy", "content_policy_violation", "flagged for possible cybersecurity risk")
@@ -93,6 +93,11 @@ def call_role(ctx, messages, schema, name, backend):
         # None of Pi's own tools (files, commands); TRAIN readers remain available over MCP.
         settings.update(allowed_tools=[], persist_session=False, append_system_prompt=system)
         prompt = instructions + answer_format + user
+    elif backend == "opencode":
+        # None of OpenCode's own tools (files, commands, skills); TRAIN readers remain available over MCP. Its session
+        # stays in the role's own home, which no later role reads.
+        settings.update(allowed_tools=[], append_system_prompt=system)
+        prompt = instructions + answer_format + user
     else:
         # Codex enforces the schema on its last message; the session is ephemeral and read-only.
         (root / "output-schema.json").write_text(json.dumps(schema))
@@ -114,8 +119,8 @@ def call_role(ctx, messages, schema, name, backend):
         return None, result.usage, f"{backend} role cancelled"
     if result.timed_out:
         return None, result.usage, f"{backend} role timed out"
-    # Pi exits 0 however a session ended: one that failed (a declined answer, a reply cut at its output limit, a last
-    # request that failed) is no answer, whatever its text says
+    # Pi and OpenCode exit 0 however a session ended: one that failed (a declined answer, a reply cut at its output
+    # limit, a last request that failed) is no answer, whatever its text says
     answer = parse_answer(result.reply, schema) if result.exit_code == 0 and not result.extra.get("failed") else None
     if answer is None:
         # Only a failed answer is read for login errors: a valid one may quote such text.
