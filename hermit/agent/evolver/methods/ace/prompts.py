@@ -1,4 +1,10 @@
-"""ACE's prompts (ace-agent/ace, commit 82709de050e1db6e6ef2f07bcb0393560b94992a), verbatim: the Reflector's
+"""ACE's prompts (ace-agent/ace, commit 82709de050e1db6e6ef2f07bcb0393560b94992a), upstream's text with one
+deviation: upstream describes the `reasoning` field of the Reflector's and the Curator's JSON as "your chain of
+thought / reasoning / thinking process, detailed analysis and calculations". Claude's models read a request worded
+that way as a request for their own internal reasoning and refuse the call (`model_refusal_no_fallback`), so the
+field is described here as "your detailed analysis and calculations". The key names, the fields and everything the
+Evolver parses are unchanged; what the field asks for (the learner's written analysis, not its hidden thinking) is
+what upstream used it for. The rest is verbatim: the Reflector's
 (`ace/prompts/reflector.py`), the Curator's (`ace/prompts/curator.py`, without the post-paper batch aggregation
 prompt) and the BulletpointAnalyzer's merge prompt (`ace/core/bulletpoint_analyzer.py`, `_merge_bullets_with_llm`).
 GENERATOR_INSTRUCTIONS is the one adapted text: the instructions of `ace/prompts/generator.py` for an acting agent
@@ -18,7 +24,7 @@ REFLECTOR_PROMPT = """You are an expert analyst and educator. Your job is to dia
 - You need to analyze these bulletpoints, and give the tag for each bulletpoint, tag can be ['helpful', 'harmful', 'neutral'] (for the generator to generate the correct answer)
 
 Your output should be a json object, which contains the following fields
-  - reasoning: your chain of thought / reasoning / thinking process, detailed analysis and calculations
+  - reasoning: your detailed analysis and calculations
   - error_identification: what specifically went wrong in the reasoning?
   - root_cause_analysis: why did this error occur? What concept was misunderstood?
   - correct_approach: what should the model have done instead?
@@ -48,7 +54,7 @@ Your output should be a json object, which contains the following fields
 
 **Answer in this exact JSON format:**
 {{
-  "reasoning": "[Your chain of thought / reasoning / thinking process, detailed analysis and calculations]",
+  "reasoning": "[Your detailed analysis and calculations]",
   "error_identification": "[What specifically went wrong in the reasoning?]",
   "root_cause_analysis": "[Why did this error occur? What concept was misunderstood?]",
   "correct_approach": "[What should the model have done instead?]",
@@ -75,7 +81,7 @@ REFLECTOR_PROMPT_NO_GT = """You are an expert analyst and educator. Your job is 
 - You need to analyze these bulletpoints, and give the tag for each bulletpoint, tag can be ['helpful', 'harmful', 'neutral'] (for the generator to generate the correct answer)
 
 Your output should be a json object, which contains the following fields
-  - reasoning: your chain of thought / reasoning / thinking process, detailed analysis and calculations
+  - reasoning: your detailed analysis and calculations
   - error_identification: what specifically went wrong in the reasoning?
   - root_cause_analysis: why did this error occur? What concept was misunderstood?
   - correct_approach: what should the model have done instead?
@@ -102,7 +108,7 @@ Your output should be a json object, which contains the following fields
 
 **Answer in this exact JSON format:**
 {{
-  "reasoning": "[Your chain of thought / reasoning / thinking process, detailed analysis and calculations]",
+  "reasoning": "[Your detailed analysis and calculations]",
   "error_identification": "[What specifically went wrong in the reasoning?]",
   "root_cause_analysis": "[Why did this error occur? What concept was misunderstood?]",
   "correct_approach": "[What should the model have done instead?]",
@@ -153,7 +159,7 @@ CURATOR_PROMPT = """You are a master curator of knowledge. Your job is to identi
 
 **Your Task:**
 Output ONLY a valid JSON object with these exact fields:
-- reasoning: your chain of thought / reasoning / thinking process, detailed analysis and calculations
+- reasoning: your detailed analysis and calculations
 - operations: a list of operations to be performed on the playbook
   - type: the type of operation to be performed
   - section: the section to add the bullet to
@@ -166,7 +172,7 @@ Output ONLY a valid JSON object with these exact fields:
 
 **RESPONSE FORMAT - Output ONLY this JSON structure (no markdown, no code blocks):**
 {{
-  "reasoning": "[Your chain of thought / reasoning / thinking process, detailed analysis and calculations here]",
+  "reasoning": "[Your detailed analysis and calculations here]",
   "operations": [
     {{
       "type": "ADD", 
@@ -216,7 +222,7 @@ CURATOR_PROMPT_NO_GT = """You are a master curator of knowledge. Your job is to 
 
 **Your Task:**
 Output ONLY a valid JSON object with these exact fields:
-- reasoning: your chain of thought / reasoning / thinking process, detailed analysis and calculations
+- reasoning: your detailed analysis and calculations
 - operations: a list of operations to be performed on the playbook
   - type: the type of operation to be performed
   - section: the section to add the bullet to
@@ -229,7 +235,7 @@ Output ONLY a valid JSON object with these exact fields:
 
 **RESPONSE FORMAT - Output ONLY this JSON structure (no markdown, no code blocks):**
 {{
-  "reasoning": "[Your chain of thought / reasoning / thinking process, detailed analysis and calculations here]",
+  "reasoning": "[Your detailed analysis and calculations here]",
   "operations": [
     {{
       "type": "ADD", 
