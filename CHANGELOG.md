@@ -143,6 +143,18 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- OpenCode signs in with its account, as Codex and Claude Code do with theirs: `login: opencode-go` (the Go
+  subscription) and `login: opencode-zen` (the Zen balance) run OpenCode's own provider with the account's key
+  (`OPENCODE_API_KEY`), the model named as OpenCode names it ([OpenCode account](docs/guides/opencode-account.md)).
+  OpenCode also runs in a Docker container of its own (`docker/opencode/`, with Docker's own seccomp and AppArmor
+  profiles and no `SYS_ADMIN`, since it has no sandbox of its own inside) and in a task's Harbor environment (this
+  machine's binary mounted, or Harbor 0.28's `opencode-v2` agent); answers as a text-only chat endpoint (`llm: {cli:
+  opencode}`, and `evolver.base: opencode` for a method that calls the run's model); and takes `allowed_tools`.
+  AHE Adapter, MWM, RRSI Adapter (its roles too), EvoSafe, SHE and Harness² run their sessions on OpenCode
+  (`evolver.base: opencode`). Examples: `examples/opencode_account/` (three configs on the Go subscription),
+  `examples/officeqa/opencode_go/` (OpenCode acting in containers and learning) and a LAB-Bench OpenCode Go baseline
+  (`examples/labbench/baseline/opencode_go.yaml`).
+
 - `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
   revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
   and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter

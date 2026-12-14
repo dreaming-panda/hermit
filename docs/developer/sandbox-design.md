@@ -92,12 +92,13 @@ also gets the login's plan directory writable, which every session on the machin
 slots); the judge's sandbox does not, and a Claude Code session's own commands see an empty directory in its place (a
 nested bubblewrap; where it cannot nest, a required sandbox runs no such session).
 
-With `environment.image` a Codex or Claude Code acting agent runs in a container of its own (the Base Agent's container
-isolation; `docker/codex/` and `docker/claude/` build the images), started from a worker on the host, one per call; the
-worker puts the adapter's code the agent renders or serves in the strict sandbox below. The pipeline runs in the host
-process instead in two cases, each recorded: `sandbox.enabled: false`; and `environment.runner: host`, for a task whose
-own code isolates the adapter's code it runs (AgentDyn runs learned hooks in containers of their own); a task's
-declared tools still run in their sandbox.
+With `environment.image` a Codex, Claude Code or OpenCode acting agent runs in a container of its own (the Base Agent's
+container isolation; `docker/codex/`, `docker/claude/` and `docker/opencode/` build the images; OpenCode's, whose CLI
+has no sandbox of its own, keeps Docker's own seccomp and AppArmor profiles and gets no `SYS_ADMIN`), started from a
+worker on the host, one per call; the worker puts the adapter's code the agent renders or serves in the strict sandbox
+below. The pipeline runs in the host process instead in two cases, each recorded: `sandbox.enabled: false`; and
+`environment.runner: host`, for a task whose own code isolates the adapter's code it runs (AgentDyn runs learned hooks
+in containers of their own); a task's declared tools still run in their sandbox.
 
 Inside the task sandbox the adapter's modules (its tools, its renders) still run in a nested strict sandbox of their
 own (`HA_ADAPTER_SANDBOX`, set by the worker for the code the agent starts), which only narrows what the task sandbox

@@ -28,8 +28,9 @@ them.
 With `judge.mode: host` (the default) the judge runs in the host process on the downloaded output. Three cases run the
 acting pipeline in the host process instead of a task sandbox, and each is recorded: `sandbox.enabled: false`, a
 Harbor task set (Harbor's container is its environment), and `environment.runner: host` (a task whose own code
-isolates what it runs, such as AgentDyn's hooks). With `environment.image`, a Codex or Claude Code acting agent runs
-in a Docker container of its own, started by a worker on the host.
+isolates what it runs, such as AgentDyn's hooks). With `environment.image`, a Codex, Claude Code or OpenCode acting
+agent runs in a Docker container of its own, started by a worker on the host; OpenCode's, whose CLI has no sandbox of
+its own, keeps Docker's own seccomp and AppArmor profiles and gets no `SYS_ADMIN`.
 
 ## How one sandbox is built
 
@@ -200,9 +201,10 @@ provider, outside any sandbox; only the CLI's `web_search` setting turns it off.
 :::
 
 :::{warning}
-**Containers cover less of this page.** With `environment.image` only a Codex or Claude Code acting agent is supported,
-and the container holds its image's own packages: `sandbox.hide` does not reach them. The `shared` and `separate` judge
-modes need the bubblewrap task sandbox. With an image, a Harbor task set or `runner: host`, the judge runs on the host.
+**Containers cover less of this page.** With `environment.image` only a Codex, Claude Code or OpenCode acting agent is
+supported, and the container holds its image's own packages: `sandbox.hide` does not reach them. The `shared` and
+`separate` judge modes need the bubblewrap task sandbox. With an image, a Harbor task set or `runner: host`, the judge
+runs on the host.
 :::
 
 :::{warning}

@@ -116,7 +116,7 @@ strict preset with the adapter read-only. A task's declared tools run with `envi
 | `environment.env` | Environment variables passed in: names or patterns (`MWM_*`). The agent's model key variable passes by itself. |
 | `environment.network` | `no-network` (default), `allowlist` (with `environment.allowed_hosts`, through a proxy), or `public`. The agent's model provider (as an allowed host) and the tool endpoint stay reachable. |
 | `environment.resources` | `memory_mb`, `file_mb`, `cpu_s` per process (positive whole numbers; null: no limit); not with `environment.image`, whose container keeps its own. |
-| `environment.image` | A Docker image: a Codex or Claude Code acting agent runs in a container of its own; `environment.container` gives its network and egress proxy. |
+| `environment.image` | A Docker image: a Codex, Claude Code or OpenCode acting agent runs in a container of its own; `environment.container` gives its network and egress proxy. |
 | `environment.harbor` | A task set in Harbor's environments: each task's own, Harbor's verifier ([Benchmarks](task.md#benchmarks)); its settings, or `benchmark:` the file that holds them |
 | `environment.runner: host` | The pipeline runs in the Trainer's process, for a task whose own code isolates the adapter's code it runs (AgentDyn's hooks in containers). Warned. `environment.read`, `write` and `packages` then build only the sandbox of the task's declared tools. |
 

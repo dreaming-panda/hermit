@@ -45,9 +45,10 @@ For Pi a reference becomes its `models.json` provider `hermit`: the backend's UR
 at each request, so no file holds the key) and the backend's price. The cost recorded follows the price (the agent's
 own `price`, else the backend's), not Pi's own figure. Pi sends such a model text only; for a model that takes images
 (a tool's result, such as a screenshot), set `image_input: true` in `agent.pi` or `evolver.pi`.
-For OpenCode a reference becomes its config's provider `hermit` (OpenCode's OpenAI-compatible package): the
-backend's chat-completions URL and the key as `{env:VARIABLE}` (so no config holds the key). OpenCode runs a
-reference only; the cost recorded follows the price, not OpenCode's own figure.
+For OpenCode a reference becomes its config's provider `hermit` (OpenCode's OpenAI-compatible package): the backend's
+chat-completions URL and the key as `{env:VARIABLE}` (so no config holds the key). Without a reference OpenCode runs its
+account's login (`login: opencode-go` or `opencode-zen`, [OpenCode account](opencode-account.md)); the cost recorded
+follows the price, not OpenCode's own figure.
 
 For DeepSeek Harness a reference becomes a provider `hermit` of its `llm-pi-ai` model plugin, in the patch layer the
 session is started with (an overlay of settings, loaded with `--patch`): the backend's URL and the name of the key's
@@ -74,7 +75,8 @@ model of the CLI's own provider (`gpt-5.4`), as before. So a provider id that ha
 name (`openai/...`) is read as a reference to that backend.
 
 To run on a subscription and no key at all, name the model with a login: [Claude Code](claude-subscription.md) takes
-`login: claude`, Codex `login: chatgpt`; `llm` and an acting pipeline's model take `{cli: ..., ...}`.
+`login: claude`, Codex `login: chatgpt`, [OpenCode](opencode-account.md) `login: opencode-go` or `opencode-zen`; `llm`
+and an acting pipeline's model take `{cli: ..., ...}`.
 
 The top-level `model` is a default: `model=vllm/qwen` on the command line moves every caller that names no model
 of its own. The OfficeQA configs set it to the acting agent's model (GLM 5.3 Flash, which the task sandbox is given
@@ -196,7 +198,8 @@ the key.
 
 A login reaches a sandbox by itself too: `login: chatgpt` as a copy of the login, with chatgpt.com and auth.openai.com
 allowed; `login: claude` as `CLAUDE_CODE_OAUTH_TOKEN`, passed by name for the call that runs the session (not as one of
-the sandbox's variables), with `api.anthropic.com` allowed.
+the sandbox's variables), with `api.anthropic.com` allowed; `login: opencode-go` and `opencode-zen` as `OPENCODE_API_KEY`,
+passed the same way, with `opencode.ai` allowed.
 
 ## A local server
 

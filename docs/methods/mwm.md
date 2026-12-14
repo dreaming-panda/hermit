@@ -1,8 +1,9 @@
 # MetaWorld Model (MWM)
 
 MWM maintains dated, scoped environment knowledge, a briefing, examples, an open-questions docket, and callable
-programs. Acting agents use its context and one `wm` tool. A coding-agent learner (Codex by default, Claude Code or
-Pi with `evolver.params.backend: claude` or `pi`) reviews evidence after each block of episodes and maintains the world model.
+programs. Acting agents use its context and one `wm` tool. A coding-agent learner (Codex by default, Claude Code, Pi or
+OpenCode with `evolver.params.backend: claude`, `pi` or `opencode`) reviews evidence after each block of episodes and
+maintains the world model.
 
 Choose MWM for an ordered environment stream with a task-owned evidence store. It requires more task integration
 than a context-only optimizer; it is not a drop-in switch for an arbitrary prompt-only config.
@@ -46,8 +47,9 @@ before that window's checkpoint is tested.
 
 `session_timeout_s` bounds a native session; the Trainer has its own call timeout. Provider arguments and model
 settings belong to the learner session, while acting-model settings belong to the task integration.
-The learner's network is the run's evolver sandbox's: its model (the meter, or `api.anthropic.com` on `login: claude`),
-the tool endpoint and `sandbox.evolver.allowed_hosts` (the removed `network_isolation` setting is refused).
+The learner's network is the run's evolver sandbox's: its model (the meter, `api.anthropic.com` on `login: claude`, or
+`opencode.ai` on `login: opencode-go` or `opencode-zen`), the tool endpoint and `sandbox.evolver.allowed_hosts` (the
+removed `network_isolation` setting is refused).
 
 Use benchmark-specific scoring for streaming experiments. A single aggregate test call cannot express all
 per-window or environment-state protocols; see [Evaluation](../guides/evaluation.md#ordered-streams).

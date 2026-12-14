@@ -41,13 +41,14 @@ task through its benchmark seam. Each step hands the step's task to `harness2.co
 4. a reflection writes a verdict per changed component and at most one transferable lesson; only a task with a
    lesson enters the domain's library, with its full harness and an `EXPERIENCE.md`.
 
-The adapter is never written, so every task starts from H0; the library lives in the Training State. The editor
-sessions are upstream's `claude_cli` channel (Claude Code on the bound model, which must serve the Messages API, or
-on your subscription with `evolver.params.login: claude` and a model name; with `evolver.base: pi`, Pi on the bound
-model), each in a sandbox that shows only its evidence and reaches only the model. A task's score is the judge's score of
-its deliverable, in `step_NNNN/step_result.json` (`extra.harness2`), never seen by a session. A Harbor trial that
-stays `infra` after the runner's runs again (not the agent's result: the machine, the provider) is a failed execution
-(status `judge_error`), graded 0. At `k = 1` a task costs four executions and four sessions (two editors, the
+The adapter is never written, so every task starts from H0; the library lives in the Training State. The editor sessions
+are upstream's `claude_cli` channel (Claude Code on the bound model, which must serve the Messages API, or on your
+subscription with `evolver.params.login: claude` and a model name; with `evolver.base: pi`, Pi on the bound model; with
+`evolver.base: opencode`, OpenCode on the bound model or with `evolver.params.login: opencode-go` or `opencode-zen` and
+a model name), each in a sandbox that shows only its evidence and reaches only the model. A task's score is the judge's
+score of its deliverable, in `step_NNNN/step_result.json` (`extra.harness2`), never seen by a session. A Harbor trial
+that stays `infra` after the runner's runs again (not the agent's result: the machine, the provider) is a failed
+execution (status `judge_error`), graded 0. At `k = 1` a task costs four executions and four sessions (two editors, the
 composer, the reflector).
 
 ## Codex as the acting agent

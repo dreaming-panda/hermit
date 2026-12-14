@@ -10,13 +10,15 @@ the SkillOpt paper's protocol; the baseline is the same acting agent with no ada
 | `utils/benchmark.yaml` | the task set (SkillOpt's split, the patch) and the settings every config shares: each question's own 300 s, no web search |
 | `utils/patches.py` | the patch: the shuffle's seed is not saved where the agent can read it, and the verifier no longer runs `/app/setup.py`, a script the agent can rewrite |
 | `utils/rows/` | `test_new_figures.txt`: the 102 test questions whose figure no training question has (`utils/figures.py` writes it) |
-| `baseline/` | `codex.yaml`, `claude.yaml`: `hermit eval --adapter none` on the 127 test questions (all 181 with `data.test=../utils/splits/all.txt` and a run name of its own: [Baseline](#baseline)) |
+| `baseline/` | `codex.yaml`, `claude.yaml`, `opencode_go.yaml`: `hermit eval --adapter none` on the 127 test questions (all 181 with `data.test=../utils/splits/all.txt` and a run name of its own: [Baseline](#baseline)) |
 | `skillopt/` | `run_codex.yaml`, `run_claude.yaml`: 4 SkillOpt epochs (`hermit train`), then the final skill's test (`hermit eval --adapter final`); `smoke_*.yaml` first |
 
 Each config comes twice: Codex with GPT-5.6-Luna on a ChatGPT login, and Claude Code with Claude Haiku 5.5 on a Claude
 subscription, both at medium effort, both acting and learning. Both CLIs open the figure themselves (Claude Code with
-its Read tool). [Run the Harbor benchmarks](../README.md#harbor-benchmarks) says what a machine needs and how to
-switch to another model or CLI.
+its Read tool). [Run the Harbor benchmarks](../README.md#harbor-benchmarks) says what a machine needs and how to switch
+to another model or CLI. `baseline/opencode_go.yaml` is the baseline a third time, with OpenCode and DeepSeek V4.1 Flash
+at medium effort on an OpenCode Go subscription (`login: opencode-go`, the key in `OPENCODE_API_KEY`), the machine's
+OpenCode mounted into each task's container ([OpenCode account](../../docs/guides/opencode-account.md#configure)).
 
 ## Prepare
 

@@ -4,8 +4,9 @@ Use `evolver.name: codex`, `claude`, `pi`, `opencode`, `dsh` or `hermes` when a 
 tools, and edit an adapter directory over several actions. This is useful for skills, multiple files, and tool code that
 a single text rewrite does not capture well. The `pi` learner signs in through a model reference (`evolver.base: pi`
 with `evolver.model: <backend>/<model>`, or `evolver.params.model`); it copies no login from `~/.pi/agent` (`home: []`).
-The `opencode` learner runs only a model reference the same way (`evolver.base: opencode`); without one its session
-is refused.
+The `opencode` learner runs a model reference the same way (`evolver.base: opencode`), or a model by OpenCode's name
+on your OpenCode account (`login: opencode-go` or `opencode-zen`, [OpenCode account](../guides/opencode-account.md));
+it copies no file of OpenCode's data folder, and without either its session is refused.
 The `dsh` learner signs in as the `pi` learner does (`evolver.base: dsh`) and copies no file of `~/.dsh` (`home: []`).
 The `hermes` learner signs in the same way (`evolver.base: hermes`), copies no file of `~/.hermes` (`home: []`), reads
 no context file of the evolver workspace (`--ignore-rules`, and hermit's plugin turns off Hermes's subdirectory hints,
@@ -37,6 +38,18 @@ is due (EvoSafe's whole files) and the model reasons at length, give the backend
 gives none stops after 600 seconds, so one command that never ends costs that much of a step, not the whole call.
 `command_timeout_s` in `evolver.pi` (the learner's sessions) or `agent.pi` (the acting agent's) changes it; `0` turns it
 off.
+
+## Every method on OpenCode
+
+`evolver.base: opencode` runs the same methods' learners on OpenCode, as the table above runs them on Pi: the
+method's own sessions for `opencode`, Meta-Harness Adapter, ASPIRE, MWM, AHE Adapter, Harness², RRSI Adapter, EvoSafe
+and SHE, and one text-only session per call for GEPA, SkillOpt, ACE, OPRO, ReHarness and Continual Harness (`llm:
+{cli: opencode, ...}`). The model is a `<backend>/<model>` reference, or a model name with `login: opencode-go` or
+`opencode-zen`. OpenCode has no web search here and no sub-agents, and applies no `temperature`: a request that asks
+for one is refused unless `evolver.opencode.unapplied` names it. Its `glob` and `grep` run `rg`, which an offline
+OpenCode cannot fetch: RRSI's digesters get them only where the machine has it. ASPIRE accepts it through its agent
+Evolver and has not been run on it; [OpenCode account](../guides/opencode-account.md#methods-and-roles) has each
+method's roles.
 
 ## Requirements and setup
 

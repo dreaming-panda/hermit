@@ -124,6 +124,22 @@ CONFIG=run_claude_haiku.yaml examples/officeqa/harness2_stream/launch.sh        
 
 Sessions on the login share its plan, under `~/.cache/hermit/claude-login/plan/`, with the same files as Codex's.
 
+#### DeepSeek V4.1 Flash on an OpenCode Go subscription
+
+[`opencode_go/`](opencode_go/) runs the Codex harness with OpenCode in place of Codex, acting and learning on your
+OpenCode Go subscription (`login: opencode-go`: the account's key in `OPENCODE_API_KEY`), DeepSeek V4.1 Flash at
+medium effort: `smoke.yaml` (4 training questions, 4 test) and `run.yaml` (the paper split's 50 / 172). Each acting
+session runs in a container of its own (`docker/opencode/`, `environment.image`), whose egress proxy
+(`oq-egress-opencode` on `oq-sandbox`) lets through opencode.ai only; `smoke.yaml`'s header builds both. The learner
+is the `opencode` Evolver on the prompt-only template, from SkillOpt's initial skill
+([guide](../../docs/guides/opencode-account.md)). It is not in the [Results](#results) table.
+
+```bash
+hermit train --config examples/officeqa/opencode_go/smoke.yaml
+hermit train --config examples/officeqa/opencode_go/run.yaml
+hermit eval  --config examples/officeqa/opencode_go/run.yaml --adapter final
+```
+
 ## Results
 
 Agent and learner: GLM 5.3 Flash or GPT-5.6-Luna (reasoning effort medium) with Codex CLI 0.162.0 or 0.164.0, or Claude
@@ -278,4 +294,6 @@ rrsi_adapter/       RRSI Adapter on the GPT-5.6-Luna column: run_luna.yaml and s
 opro/               OPRO on the prompt-only template: run_codex_luna.yaml and smoke_codex_luna.yaml in the
                     GPT-5.6-Luna setting, starting from utils/benchmark/seed_adapter/; adapter/ is the measured run's final
                     instruction, with its .hermit/CARD.md
+opencode_go/        OpenCode acting in containers and learning (the opencode Evolver), on login: opencode-go:
+                    smoke.yaml and run.yaml
 ```

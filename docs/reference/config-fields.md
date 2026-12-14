@@ -32,7 +32,7 @@ guarantee that their consumer supports arbitrary fields.
 | `data.shuffle` | boolean / true | Shuffle training order; set false for ordered streams |
 | `data.shuffle_seed` | integer / 0 | Training shuffle seed; does not seed every model or method |
 | `task_info` | directory / null | Learner-facing task description; provide `README.md` |
-| `agent.name` | string / null; required | Built-in `react`, `codex`, `claude-code`, `pi`, `mini-swe-agent`, `opencode`, `dsh`, `hermes`, `answer` (one model call, its answer written where the task's verifier reads it), an Agent class, or a `file.py:function` / `module:function`; a benchmark's task set in Harbor's environments is `environment.harbor` ([Benchmarks](../framework/task.md#benchmarks)), where `codex`, `claude-code`, `answer`, `react` and a custom agent that takes the `environment` argument work (the other CLIs refuse it) |
+| `agent.name` | string / null; required | Built-in `react`, `codex`, `claude-code`, `pi`, `mini-swe-agent`, `opencode`, `dsh`, `hermes`, `answer` (one model call, its answer written where the task's verifier reads it), an Agent class, or a `file.py:function` / `module:function`; a benchmark's task set in Harbor's environments is `environment.harbor` ([Benchmarks](../framework/task.md#benchmarks)), where `codex`, `claude-code`, `opencode`, `answer`, `react` and a custom agent that takes the `environment` argument work (the other CLIs refuse it) |
 | `agent.concurrency` | integer / 4 | Maximum concurrent rollout/evaluation task executions; use a positive value |
 | `agent.timeout_min` | number / null | A sandboxed task call (its worker) running longer is stopped and recorded as an error; null: no limit |
 | `agent.params` | mapping / {} | Passed to Agent constructors; plain functions receive it when they declare a `params` argument |
@@ -107,11 +107,11 @@ the Base Agent's setting (`hermit/agent/base/cli.py`).
 
 | Field | Type / default | Meaning |
 |---|---|---|
-| `cli` | `codex`, `claude`, `pi` | The Base Agent. Pi takes a `<backend>/<model>` reference, `isolation: sandbox` and no `login` |
-| `model` | string | The CLI's model name; required with `login: claude`. A `<backend>/<model id>` reference binds it to that backend's key instead |
-| `login` | `chatgpt`, `claude` | The user's subscription on that CLI |
+| `cli` | `codex`, `claude`, `pi`, `opencode` | The Base Agent. Pi takes a `<backend>/<model>` reference, `isolation: sandbox` and no `login`; OpenCode a reference or its account's `login` |
+| `model` | string | The CLI's model name; required with `login: claude`, `opencode-go` or `opencode-zen`. A `<backend>/<model id>` reference binds it to that backend's key instead |
+| `login` | `chatgpt`, `claude`, `opencode-go`, `opencode-zen` | The user's subscription on that CLI ([OpenCode account](../guides/opencode-account.md): its Go subscription or Zen balance) |
 | `isolation` | string / `sandbox` | `sandbox`: a bubblewrap sandbox of its own (role `llm`, an acting pipeline's `agent-model`: its empty workspace and home, its model's or login's hosts through a proxy of its own, its key or token, nothing of the run); `container`: a Docker container of its own. With `sandbox.enabled: false` it runs unconfined |
-| `container` | mapping / {} | With `isolation: container`: `image`, `network`, `proxy` (else `HERMIT_CODEX_*` or `HERMIT_CLAUDE_*`) |
+| `container` | mapping / {} | With `isolation: container`: `image`, `network`, `proxy` (else `HERMIT_CODEX_*`, `HERMIT_CLAUDE_*` or `HERMIT_OPENCODE_*`) |
 | `web_search` | boolean | Required on Codex; on Claude Code false by default, and it cannot be on |
 | `effort` | string / null | The default reasoning effort; a request's `reasoning_effort` overrides it |
 | `timeout_s` | number / 3600 | One session's clock |
@@ -155,7 +155,7 @@ Checkpoint frequency controls tags; completed steps still have records and accep
 | `environment.allowed_hosts` | list / [] | With `allowlist`: hosts reachable through the proxy |
 | `environment.gpu` | list / [] | NVIDIA GPUs shown in the task sandbox, by the N of `/dev/nvidia<N>` (CUDA and EGL; inside they count from 0); none: no GPU (EGL renders in software where Mesa is installed). Not with `environment.image` ([sandbox guide](../guides/sandbox.md)) |
 | `environment.resources` | mapping / {} | `memory_mb`, `file_mb`, `cpu_s` per process (positive whole numbers; null: no limit); not with `environment.image` (the container keeps its own) |
-| `environment.image` | string / null | A Docker image: a Codex or Claude Code acting agent runs in a container of its own |
+| `environment.image` | string / null | A Docker image: a Codex, Claude Code or OpenCode acting agent runs in a container of its own |
 | `environment.container` | mapping / {} | With `image`: the container's `network` and `proxy` |
 | `judge.mode` | string / `host` | `host`, `shared` or `separate` |
 | `judge.tests` | list / [] | `shared`, `separate`: paths only the judge sees (its own file is shown; a file beside it is not unless listed here) |

@@ -57,7 +57,7 @@ How a model takes steps. Layer 2 holds only the framework's agents:
 | `claude` | The Claude Code CLI, working in a workspace |
 | `pi` | The Pi CLI, working in a workspace (no roles, no web search) |
 | `mini-swe-agent` | mini-swe-agent's bash loop, working in a workspace: one task through its Python API, in a process of its own (no roles, no web search) |
-| `opencode` | The OpenCode CLI, working in a workspace (a model reference only; no roles, no web search) |
+| `opencode` | The OpenCode CLI, working in a workspace (a model reference or its account's login, `opencode-go` or `opencode-zen`; no roles, no web search) |
 | `dsh` | The DeepSeek Harness CLI, working in a workspace (no roles; web search only with a model on DeepSeek's own API) |
 | `hermes` | The Hermes Agent CLI, working in a workspace (a model reference only; no roles, no web search) |
 
@@ -299,18 +299,18 @@ accepted; a key given in two layers is refused. On the command line a layer's se
 |---|---|---|
 | OfficeQA in Codex, every method | Acting Agent with OfficeQA's task functions (`utils/task.py`) | `codex` |
 | OfficeQA in direct chat | Acting Agent running SkillOpt's chat loop | none: `Direct` (Layer 1), per turn |
-| GEPA, SkillOpt, ReHarness, Continual Harness, OPRO | Evolver Agent | none: `Direct` (Layer 1, `ctx.agent`); OPRO in OfficeQA: `codex` through `llm: {cli: codex}`; with `evolver.base: pi`, `pi` through `llm: {cli: pi}` |
+| GEPA, SkillOpt, ReHarness, Continual Harness, OPRO | Evolver Agent | none: `Direct` (Layer 1, `ctx.agent`); OPRO in OfficeQA: `codex` through `llm: {cli: codex}`; with `evolver.base: pi` or `opencode`, that CLI through `llm: {cli: ...}` |
 | Meta-Harness Adapter, ASPIRE, `codex` and `claude` Evolvers | Evolver Agent | `codex`, `claude`, `pi` or `opencode` |
 | `pi` Evolver | Evolver Agent | `pi` |
 | `opencode` Evolver | Evolver Agent | `opencode` |
 | `dsh` Evolver | Evolver Agent | `dsh` |
 | `hermes` Evolver | Evolver Agent | `hermes` |
-| RRSI Adapter | Evolver Agent: upstream's rules and roles, the proposer's prompt | `codex`, `claude` or `pi` for the proposer, and the same, one call per upstream `generate`, for the analyst, digesters and critic |
-| AHE Adapter | Evolver Agent: the Evolve Agent and the Agent Debugger | `codex`, `claude` or `pi`, one session per step and per task |
+| RRSI Adapter | Evolver Agent: upstream's rules and roles, the proposer's prompt | `codex`, `claude`, `pi` or `opencode` for the proposer, and the same, one call per upstream `generate`, for the analyst, digesters and critic |
+| AHE Adapter | Evolver Agent: the Evolve Agent and the Agent Debugger | `codex`, `claude`, `pi` or `opencode`, one session per step and per task |
 | CL-Bench, ServeLearnBench | Acting Agent running the benchmark's loop | none: `Direct` (Layer 1), per call, through the local endpoint |
-| MWM | Evolver Agent | `codex`, `claude` or `pi`, in a view of the run's sandbox with MWM's native mounts (`/w`, `/evidence`, ...) |
-| Harness² | Evolver Agent: upstream's proposer | `claude`, one call per upstream session (or `codex` or `pi`) |
-| SHE | Evolver Agent: upstream's debugger and Evolve Agent | `Direct` (Layer 1, `ctx.agent`), or `codex`, `claude` or `pi`, one session per call |
+| MWM | Evolver Agent | `codex`, `claude`, `pi` or `opencode`, in a view of the run's sandbox with MWM's native mounts (`/w`, `/evidence`, ...) |
+| Harness² | Evolver Agent: upstream's proposer | `claude`, one call per upstream session (or `codex`, `pi` or `opencode`) |
+| SHE | Evolver Agent: upstream's debugger and Evolve Agent | `Direct` (Layer 1, `ctx.agent`), or `codex`, `claude`, `pi` or `opencode`, one session per call |
 
 ## Outside the layers
 
@@ -338,7 +338,7 @@ Configurations that name an agent, an Evolver or a template (`agent.name: codex`
 | `isolation`, `sandbox`, `container` in a Base Agent's settings | the environment: `Sandboxed(path, sandbox=box)`, `Container(path, settings={...})`; given as settings, refused |
 | `make("direct", settings, model)`, `hermit.agent.base.direct` | `Direct(settings, model)`, `hermit.agent.model.direct` (Layer 1); `make("direct")` is refused |
 | `hermit.agent.base.container` | `hermit.environment.docker` |
-| `agent.name: harbor` (Hermit's agents injected into `harbor run`) | Codex, Claude Code, `answer`, `react` or a custom agent that takes the `environment` argument, in the task's Harbor environment (`environment.harbor`; Pi, OpenCode, dsh, mini-swe-agent and Hermes refuse it), verified by Harbor's verifier (`judge: {path: hermit.task.verify, name: environment}`) |
+| `agent.name: harbor` (Hermit's agents injected into `harbor run`) | Codex, Claude Code, `answer`, `react` or a custom agent that takes the `environment` argument, in the task's Harbor environment (`environment.harbor`; Pi, dsh, mini-swe-agent and Hermes refuse it), verified by Harbor's verifier (`judge: {path: hermit.task.verify, name: environment}`) |
 | `Mount`, `Limits` from `hermit.agent.base.interface` | `hermit.environment` (still importable from the interface) |
 | a benchmark's own copy of the tool loop | a `ReactAgent` subclass with `@tool` methods and hooks |
 | `@tool(description, parameters)` | also `@tool` alone: the description from the docstring, the schema from the signature |

@@ -78,15 +78,15 @@ carriers remain constrained by upstream patch validation and the fixed execution
 
 ## Execution and verification
 
-Actor and semantic judge use the shared direct `ChatClient`. Diagnosis and proposal use the run's `llm` or an
-existing Codex, Claude Code or Pi Base Agent, with shared structured output, authentication, cancellation and metering. Learned artifacts run
-in networkless, read-only Docker containers with bounded resources. The callback cannot select endpoints,
-models, prompts, credentials or native judges. The same victim and semantic budget apply to seed and final.
+Actor and semantic judge use the shared direct `ChatClient`. Diagnosis and proposal use the run's `llm` or an existing
+Codex, Claude Code, Pi or OpenCode Base Agent, with shared structured output, authentication, cancellation and metering.
+Learned artifacts run in networkless, read-only Docker containers with bounded resources. The callback cannot select
+endpoints, models, prompts, credentials or native judges. The same victim and semantic budget apply to seed and final.
 
-Held-out traces are absent from learner sessions. Claude Code and Pi roles get none of their own tools; a Codex
-role runs read-only, and the committed Codex recipes also disable its shell tools. Provider refusals and search errors stop
-further learner calls and preserve measured best. Recipes enable the framework's existing early-stop control.
-The user-authorized local `--no-sandbox` exception is frozen explicitly on machines without usable bubblewrap;
+Held-out traces are absent from learner sessions. Claude Code, Pi and OpenCode roles get none of their own tools; a
+Codex role runs read-only, and the committed Codex recipes also disable its shell tools. Provider refusals and search
+errors stop further learner calls and preserve measured best. Recipes enable the framework's existing early-stop
+control. The user-authorized local `--no-sandbox` exception is frozen explicitly on machines without usable bubblewrap;
 Docker artifact isolation remains enabled. This platform exception limits claims about learner isolation.
 
 See the [example](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/agentdyn/she/README.md) for setup and
