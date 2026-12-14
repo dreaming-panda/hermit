@@ -1,0 +1,39 @@
+# LAB-Bench FigQA, the baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash
+# (medium effort) and no adapter, on the 127 test questions, once each, each question's own 300 s, no web search.
+# OpenCode runs in each task's container on the Go subscription (`login: opencode-go`: the account's API key exported
+# as OPENCODE_API_KEY; no other key), its model named as OpenCode names it. The container runs this machine's own
+# OpenCode, mounted at /opt/hermit-opencode (HERMIT_OPENCODE_BIN: a folder holding only it; Harbor 0.28 or later can
+# install it there instead, its opencode-v2 agent, when the mount is left out); Harbor's Docker environment lets the
+# session reach the network (the task's own setting). The guide: docs/guides/opencode-account.md.
+#
+#   export OPENCODE_API_KEY=...  HERMIT_OPENCODE_BIN=~/.cache/hermit/opencode-bin  # cp "$(command -v opencode)" there
+#   hermit eval --config examples/labbench/baseline/opencode_go.yaml --adapter none
+#   hermit eval --config examples/labbench/baseline/opencode_go.yaml --adapter none \
+#       data.test=../utils/splits/smoke.txt trainer.run_name=opencode-go-smoke     # two questions first
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/smoke.txt     # placeholder, as template and evolver are: hermit eval reads it, trains nothing
+  test: ../utils/splits/test.txt       # 127 questions (SkillOpt's split: 2:1:7, seed 42)
+agent:
+  base: opencode                       # OpenCode in each task's own Harbor environment
+  concurrency: 8
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false, bin: /opt/hermit-opencode/opencode}      # this machine's OpenCode, mounted
+environment:
+  harbor:                            # each task in its own Harbor environment, verified by Harbor's verifier
+    benchmark: ../utils/benchmark.yaml  # the settings every config of this example shares
+    jobs_dir: ~/.cache/hermit/harbor/jobs/labbench-opencode-go  # this config's environments (each task's trial)
+    environment:
+      mounts:
+        - {type: bind, source: $HERMIT_OPENCODE_BIN, target: /opt/hermit-opencode, read_only: true}
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's environment: the verifier's reward
+  name: environment
+template: prompt-only@1.0              # placeholder (see data.train)
+task_info: ../utils/task-info          # what hermit check asks of a training config
+evolver: {name: eval-only}             # placeholder: hermit eval trains nothing
+trainer:
+  run_name: opencode-go-baseline
+  output_dir: runs
+eval:
+  repeats: 1

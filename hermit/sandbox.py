@@ -328,6 +328,9 @@ def _runs_on_python(found: str) -> bool:
     return bool(words) and os.path.basename(words[0]).startswith("python")
 
 
+SELF_CONTAINED = ("opencode",)      # programs released as one self-contained native file (program_paths)
+
+
 def program_paths(executable: str, depth: int = 2) -> list[Path]:
     """What a program needs to start, and nothing around it: every name on its chain of links, the package its real
     file belongs to (the parent of a bin/ directory, else the file's directory, never the home or above it), the
@@ -354,10 +357,18 @@ def program_paths(executable: str, depth: int = 2) -> list[Path]:
         real = hops[-1].resolve()
         out.extend(hops)
         root = real.parent.parent if real.parent.name == "bin" else real.parent
-        out.append(real if home.is_relative_to(root.resolve()) else root)
         try:
             text = real.read_bytes()[:8192]
         except OSError:
+            text = None
+        # ~/.local is many programs' prefix (pip --user, uv, pipx, a release binary copied to ~/.local/bin): a program
+        # known to be one self-contained file (SELF_CONTAINED: OpenCode's release binary) is shown as itself there, not
+        # with ~/.local's data (~/.local/share/opencode: its sessions and sign-ins). Anything else keeps the prefix (a
+        # Python built for ~/.local needs its lib/, a node there its packages).
+        shared = root.resolve() == home / ".local" and real.name in SELF_CONTAINED and text is not None and \
+            text.startswith(b"\x7fELF")
+        out.append(real if shared or home.is_relative_to(root.resolve()) else root)
+        if text is None:
             return
         if text.startswith(b"#!"):
             words = text[2:].split(b"\n", 1)[0].decode(errors="replace").split()

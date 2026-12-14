@@ -11,7 +11,8 @@ adds only what is its own.
                                              # settings go into args (Codex) or env (Claude Code), its price is used
                                              # (Claude Code's own cost figure only for Anthropic's backend)
         login: chatgpt                       # the user's own subscription (`model` is then the CLI's model name; no
-                                             # key, no price): chatgpt for Codex, claude for Claude Code. Absent: the
+                                             # key, no price): chatgpt for Codex, claude for Claude Code, opencode-go
+                                             # or opencode-zen for OpenCode. Absent: the
                                              # backend's key, or for a model that is no reference the CLI's own
                                              # sign-in (on the host or in a container; the task sandbox refuses it:
                                              # give a reference or a login)
@@ -28,8 +29,8 @@ adds only what is its own.
                                              # last message is the output
         collect: utils/task.py:collect       # optional: (task, workspace, log) -> facts, after the run
         context_query: question              # the task field an adapter's context tool retrieves for
-        # (the CLI, Codex or Claude Code, in a Docker container of its own: the run config's environment.image and
-        #  environment.container, not these params; hermit.environment.docker)
+        # (the CLI, Codex, Claude Code or OpenCode, in a Docker container of its own: the run config's
+        # environment.image and environment.container, not these params; hermit.environment.docker)
         project_doc_max_bytes: null          # Codex's cap on AGENTS.md; null: Codex's default
         shell_env: core                      # the variables Codex's commands get: core (no keys, no PYTHONPATH) or all
         web_search: false                    # web search, set explicitly either way: Codex's hosted search (it runs
@@ -191,7 +192,7 @@ def deploy(adapter: Path, workspace: Path, backend: str, *, context: str | None 
 
 
 REMOTE_HOOK_HOSTS = {"codex": "hermit.hosts.codex", "claude": "hermit.hosts.claude_code"}
-CONTEXT_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md"}
+CONTEXT_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md", "opencode": "AGENTS.md"}
 
 
 def remote_hooks(adapter: Path, manifest: dict, deploy_dir: Path, backend: str) -> bool:
@@ -246,8 +247,10 @@ def _deploy(task: dict, adapter: Path | None, work: Path, backend: str, params: 
     from hermit.adapter.manifest import PORTABLE
     manifest = load_manifest(adapter)
     if remote:
-        if backend not in REMOTE_HOOK_HOSTS:
-            raise Unsupported(f"agent {backend} does not run in a remote environment (codex and claude do)")
+        from hermit.agent.base.cli import REMOTE_INSTALL      # the CLIs a remote environment (Harbor's) runs
+        if backend not in REMOTE_INSTALL:
+            raise Unsupported(f"agent {backend} does not run in a remote environment (codex, claude and opencode "
+                              "do)")
         if agent_tools(manifest):
             raise Unsupported(f"the adapter {manifest['id']} has tools, and a session in a remote environment (a "
                               "task's Harbor environment) cannot reach the framework's tool server yet")
@@ -390,7 +393,7 @@ def installs(params: dict, adapter: Path | None) -> list[dict]:
     """What a CLI agent needs in a task's own environment before its session (Agent.installs): its CLI, unless `bin`
     names one there (by the environment's installer of the CLI's name, unless it is on the session's PATH there and no
     `version` is pinned, as the Harbor runner installed it), and python3 when the adapter has hooks the CLI runs."""
-    from hermit.agent.base.cli import REMOTE_INSTALL, REMOTE_PATH
+    from hermit.agent.base.cli import CLIS, REMOTE_INSTALL, REMOTE_PATH
     backend = str(params.get("backend") or "codex")
     backend = "claude" if backend == "claude-code" else backend          # as _check names it
     out = []
@@ -399,7 +402,8 @@ def installs(params: dict, adapter: Path | None) -> list[dict]:
                     "program": backend})
     elif backend in REMOTE_INSTALL:
         out.append({"agent": REMOTE_INSTALL[backend], "version": params.get("version"),
-                    "probe": "bash -c " + shlex.quote(REMOTE_PATH + f"command -v {backend}")})
+                    "probe": "bash -c " + shlex.quote(REMOTE_PATH + "".join(   # and where the installer leaves it
+                        f'export PATH="{d}:$PATH"; ' for d in CLIS[backend].remote_dirs) + f"command -v {backend}")})
     if adapter is not None and backend in REMOTE_HOOK_HOSTS:
         from importlib import import_module
         from hermit.adapter.loader import hook_definitions, load_manifest
@@ -542,21 +546,23 @@ def _check(backend: str, params: dict) -> str:
             raise ValueError(f"agent {backend} takes no login: its model is a <backend>/<model> reference"
                              + (", or a model of dsh's own provider" if backend == "dsh" else ""))
         if params.get("isolation") == "container":
-            raise ValueError(f"isolation: container runs Codex or Claude Code; agent {backend} takes isolation: none")
+            raise ValueError(f"isolation: container runs Codex, Claude Code or OpenCode; agent {backend} takes "
+                             "isolation: none")
         if backend == "dsh" and params.get("permission_mode") is not None:
             from hermit.agent.base.cli import DSH_PERMISSION_MODES
             if params["permission_mode"] not in DSH_PERMISSION_MODES:
                 raise ValueError(f"agent.dsh.permission_mode is one of {', '.join(DSH_PERMISSION_MODES)} (dsh's own "
                                  f"sandbox), not {params['permission_mode']!r}")
         return backend
-    login, label = params.get("login"), {"codex": "Codex", "claude": "Claude Code"}[backend]
+    from hermit.agent.base.login import LABELS, mismatch
+    login, label = params.get("login"), LABELS[backend]
     if login is not None and login not in LOGINS:
         raise ValueError(f"agent.params.login is {' or '.join(sorted(LOGINS))} or absent, not {login!r}")
     if login and LOGINS[login] != backend:
-        raise ValueError(f"login: {login} is {'Codex' if login == 'chatgpt' else 'Claude Code'}'s sign-in; agent "
-                         f"{backend} takes login: {'chatgpt' if backend == 'codex' else 'claude'}")
+        raise ValueError(mismatch(login, backend, f"agent {backend}'s sessions"))
     if login and (not params.get("model") or params.get("binding")):
-        raise ValueError(f"with login: {login}, agent.params.model is a {label} model name, not empty or a "
+        raise ValueError(f"with login: {login}, agent.params.model is {'an' if label[0] in 'AEIOU' else 'a'} {label} "
+                         "model name, not empty or a "
                          "<backend>/<model> reference")
     if params.get("isolation") == "container":
         container.settings(params, backend)         # refuses unknown keys

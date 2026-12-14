@@ -37,8 +37,10 @@ from pathlib import Path
 home = Path(os.environ["OPENCODE_CONFIG"]).parent
 files = {{p.name: p.read_text() for p in sorted(home.iterdir()) if p.is_file() and p.suffix in (".json", ".md")}}
 seen = {{"args": sys.argv[1:], "env": {{k: v for k, v in os.environ.items()
-                                     if k.startswith(("OPENCODE_", "XDG_")) or k in ("HOME", "PWD", "FAKE_KEY")}},
-         "files": files, "stdin": sys.stdin.read()}}
+                                     if k.startswith(("OPENCODE_", "XDG_"))
+                                     or k in ("HOME", "PWD", "FAKE_KEY", "HERMIT_OPENCODE_KEY")}},
+         "files": files, "stdin": sys.stdin.read(),
+         "looked": sorted(os.listdir(os.environ["FAKE_OPENCODE_LOOK"])) if os.environ.get("FAKE_OPENCODE_LOOK") else None}}
 with open(os.environ["FAKE_OPENCODE_SEEN"], "a") as f:
     f.write(json.dumps(seen) + "\\n")
 sys.stdout.write(Path(os.environ["FAKE_OPENCODE_STREAM"]).read_text())
@@ -261,27 +263,144 @@ def test_a_compactions_model_calls_are_counted_from_the_sessions_totals(fake, mo
     assert "OpenCode's session database could not be read" in capsys.readouterr().err
 
 
-def test_opencode_runs_only_a_model_reference_and_refuses_roles_web_search_a_login_and_a_container(fake):
+def test_opencode_runs_a_model_reference_or_its_accounts_login_and_refuses_roles_web_search_and_other_logins(
+        fake, monkeypatch):
     """Each is refused before OpenCode starts, never ignored: no sign-in of the user's is ever copied."""
     work = fake / "work"
     work.mkdir()
     with pytest.raises(Unsupported, match="runs a <backend>/<model> reference"):
         make("opencode", {"model": "some-model", "web_search": False, "home": str(fake / "home")}).run(
             "go", environment=work)
+    monkeypatch.setenv("OPENCODE_API_KEY", "oc-account-key")
+    with pytest.raises(Unsupported, match="a <backend>/<model> reference pays"):
+        agent(fake, login="opencode-go").run("go", environment=work)
+    monkeypatch.delenv("OPENCODE_API_KEY")
     opencode = agent(fake)
     role = {"name": "reviewer", "description": "Review.", "instructions": "Check it."}
     with pytest.raises(Unsupported, match="no roles"):
         opencode.run("go", environment=work, roles=[role])
     with pytest.raises(Unsupported, match="no web search"):
         opencode.configured(web_search=True).run("go", environment=work)
-    with pytest.raises(Unsupported, match="login"):
+    with pytest.raises(Unsupported, match="does not sign in with login: chatgpt"):
         opencode.configured(login="chatgpt").run("go", environment=work)
-    with pytest.raises(Unsupported, match="takes isolation none or sandbox"):
-        opencode.run("go", environment=Container(work))
     assert not (fake / "seen.jsonl").exists()
     from hermit.agent.acting.workspace import _check
-    with pytest.raises(ValueError, match="agent opencode takes no login"):
-        _check("opencode", {"login": "chatgpt", "web_search": False})
+    with pytest.raises(ValueError, match="login: chatgpt is Codex's sign-in"):
+        _check("opencode", {"login": "chatgpt", "model": "m", "web_search": False})
+    assert _check("opencode", {"login": "opencode-go", "model": "m", "web_search": False}) == "opencode"
+    with pytest.raises(ValueError, match="an OpenCode model name"):
+        _check("opencode", {"login": "opencode-go", "web_search": False})
+
+
+def test_on_its_accounts_login_opencode_runs_its_own_provider_with_the_key_by_a_name_of_its_own(fake, monkeypatch):
+    """`login: opencode-go` (the Go subscription) and `opencode-zen` (the balance) run OpenCode's own provider of that
+    name, the model as OpenCode names it, the account's key (OPENCODE_API_KEY) given to the session as
+    HERMIT_OPENCODE_KEY, which the inline config reads; the caller's OPENCODE_* variables still never reach it. With
+    no key set, the session is not run."""
+    work = fake / "work"
+    work.mkdir()
+    settings = {"model": "deepseek-v4.1-flash", "web_search": False, "home": str(fake / "home"),
+                "plan_dir": str(fake / "plan")}
+    result = make("opencode", {**settings, "login": "opencode-go"}).run("go", environment=work)
+    from hermit.agent.base.login import NO_OPENCODE_KEY
+    assert result.extra["login_failed"] and result.extra["failure"] == NO_OPENCODE_KEY
+    assert not (fake / "seen.jsonl").exists()
+    monkeypatch.setenv("OPENCODE_API_KEY", "oc-account-key")
+    for login, provider in (("opencode-go", "opencode-go"), ("opencode-zen", "opencode")):
+        result = make("opencode", {**settings, "login": login, "effort": "high"}).run("go", environment=work)
+        assert result.extra["served"]
+        call = seen(fake)[-1]
+        config = json.loads(call["env"]["OPENCODE_CONFIG_CONTENT"])
+        assert config["provider"] == {provider: {"options": {"apiKey": "{env:HERMIT_OPENCODE_KEY}"},
+                                                 "models": {"deepseek-v4.1-flash": {
+                                                     "options": {"reasoningEffort": "high"}}}}}
+        assert config["enabled_providers"] == [provider] and config["model"] == f"{provider}/deepseek-v4.1-flash"
+        assert call["args"][call["args"].index("-m") + 1] == f"{provider}/deepseek-v4.1-flash"
+        assert call["env"]["HERMIT_OPENCODE_KEY"] == "oc-account-key"
+        assert "OPENCODE_API_KEY" not in call["env"]           # the caller's own OPENCODE_* stay out
+
+
+def test_a_text_only_session_is_offered_no_tool_and_allowed_tools_only_those(fake, monkeypatch):
+    """`text_only` (a model behind a chat endpoint, `llm: {cli: opencode}`) denies every tool and skill, and a session
+    that ran one anyway is no answer; `allowed_tools` allows OpenCode's tools by name and the call's tools' server."""
+    from hermit.agent.base.cli import OPENCODE_DENIED
+    work = fake / "work"
+    work.mkdir()
+    agent(fake, text_only=True).run("go", environment=work)
+    permission = json.loads(seen(fake)[-1]["env"]["OPENCODE_CONFIG_CONTENT"])["permission"]
+    assert permission == {"*": "deny", "skill": "deny"}
+    agent(fake, allowed_tools=["read", "grep"]).run("go", environment=work)
+    permission = json.loads(seen(fake)[-1]["env"]["OPENCODE_CONFIG_CONTENT"])["permission"]
+    assert permission["*"] == "deny" and permission["read"] == permission["grep"] == "allow"
+    assert permission["hermit_tools_*"] == "allow" and "shell" not in permission
+    assert all(permission[t] == "deny" for t in OPENCODE_DENIED)
+    result = agent(fake, text_only=True).run("go", environment=work)   # the recorded stream ran tools
+    assert not result.extra["served"] and "ran a tool" in result.extra["failure"]
+
+
+def test_opencode_runs_in_a_container_of_its_own_with_dockers_own_profiles(monkeypatch):
+    """OpenCode has no sandbox of its own: its container is its commands' boundary, so it keeps Docker's seccomp and
+    AppArmor profiles, gets no SYS_ADMIN and no new privileges (Codex's and Claude Code's bubblewrap needs those)."""
+    from hermit.environment import docker
+    conf = docker.settings({}, "opencode")
+    assert conf == {"image": "hermit-opencode:2.2.6", "network": "hermit-sandbox",
+                    "proxy": "http://hermit-egress-opencode:3128"}
+    profile = docker.OWN_SECURITY["opencode"]
+    assert "SYS_ADMIN" not in profile and "seccomp=unconfined" not in profile and "no-new-privileges" in profile
+    from hermit.agent.base.cli import ISOLATIONS, OpenCode
+    assert OpenCode.isolations == ISOLATIONS
+
+
+def test_a_model_through_opencode_is_a_chat_endpoint_on_a_login_or_a_reference():
+    """`llm: {cli: opencode}`: its account's login or a <backend>/<model> reference, never both or neither; another
+    CLI's login is refused; `evolver.base: opencode` makes the run's model OpenCode for a method that calls it."""
+    from hermit.agent.base.endpoint import cli_problems
+    assert cli_problems({"cli": "opencode", "login": "opencode-go", "model": "deepseek-v4.1-flash"}) == []
+    assert any("needs login: opencode-go" in p for p in cli_problems({"cli": "opencode", "model": "m"}))
+    assert any("login: claude is Claude Code's sign-in" in p
+               for p in cli_problems({"cli": "opencode", "login": "claude", "model": "m"}))
+    assert any("model is required" in p for p in cli_problems({"cli": "opencode", "login": "opencode-zen"}))
+    assert any("web_search" in p for p in cli_problems({"cli": "opencode", "login": "opencode-go", "model": "m",
+                                                        "web_search": True}))
+    from hermit.config import layered
+    data = {"agent": {"name": "react"}, "evolver": {"name": "gepa", "base": "opencode",
+                                                    "model": {"name": "deepseek-v4.1-flash", "login": "opencode-go"}}}
+    layered(data)
+    assert data["llm"] == {"cli": "opencode", "model": "deepseek-v4.1-flash", "login": "opencode-go"}
+
+
+def test_in_a_remote_environment_opencode_runs_by_the_path_its_installer_left(fake):
+    """OpenCode's home moves HOME, which hides nvm's and Harbor's opencode-v2 places from the session's PATH: the CLI
+    found there (or installed by Harbor's opencode-v2 agent) is run by its absolute path; the login's key variable is
+    scrubbed by name from the records."""
+    from hermit.agent.base.cli import REMOTE_INSTALL
+
+    class Remote:
+        isolation = "remote"
+
+        def __init__(self, found):
+            self.found, self.installed = found, []
+
+        def exec(self, command, **kw):
+            assert ".harbor/agents/opencode-v2/node_modules/.bin" in command[-1]
+            return type("R", (), {"code": 0 if self.found else 1, "output": self.found})()
+
+        def install(self, cli, version):
+            self.installed.append((cli, version))
+            self.found = "/root/.harbor/agents/opencode-v2/node_modules/.bin/opencode\n"
+
+    assert REMOTE_INSTALL["opencode"] == "opencode-v2"
+    opencode = agent(fake)
+    opencode._remote_program(Remote("/usr/local/bin/opencode\n"))
+    assert opencode.settings["bin"] == "/usr/local/bin/opencode"
+    opencode = agent(fake, version="2.2.6")
+    there = Remote("")
+    opencode._remote_program(there)
+    assert there.installed == [("opencode-v2", "2.2.6")]
+    assert opencode.settings["bin"] == "/root/.harbor/agents/opencode-v2/node_modules/.bin/opencode"
+    assert agent(fake).secret_names() == ()
+    assert make("opencode", {"login": "opencode-go", "model": "m", "web_search": False}).secret_names() == \
+        ("HERMIT_OPENCODE_KEY",)
 
 
 def test_system_instructions_are_a_file_the_inline_config_names(fake):
@@ -563,3 +682,101 @@ def test_with_the_opencode_cli_a_compactions_model_calls_are_counted(tmp_path, m
     assert second.session == first.session and second.reply == "the answer"
     u = second.usage[0]
     assert (u.input_tokens, u.cached_input_tokens, u.output_tokens, u.calls) == counted(requests[before:])
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not shutil.which("opencode"), reason="needs the opencode CLI")
+def test_with_the_opencode_cli_the_permissions_decide_what_the_model_is_offered(tmp_path, monkeypatch):
+    """What the installed OpenCode offers the model, read from its requests: by default its own tools and, of its
+    `opencode_*` ones, only opencode_worktree_remove (2.2.6 asks the `edit` permission for it, which no key of its
+    own takes away: this test says so when a release changes it); with `allowed_tools` only those; with `text_only` none (OpenCode offers its `skill` tool whatever the permissions, and
+    no skill is allowed). Each session still answers."""
+    requests = []
+    server, url = serve_chat(lambda body: None, seen=requests)
+    monkeypatch.setenv("MOCK_KEY", "sk-mock")
+    try:
+        offered = {}
+        for name, extra in (("default", {}), ("allowed", {"allowed_tools": ["read", "grep"]}),
+                            ("text", {"text_only": True})):
+            work = tmp_path / name
+            work.mkdir()
+            result = make("opencode", {**mock_params(url), "web_search": False, "home": str(tmp_path / f"h-{name}"),
+                                       **extra}).run("Answer.", environment=work)
+            assert result.extra["served"] and result.reply == "the answer", (name, result.extra.get("failure"))
+            offered[name] = {t["function"]["name"] for t in requests[-1]["body"].get("tools") or ()}
+    finally:
+        server.shutdown()
+    assert {"read", "shell", "edit", "write"} <= offered["default"]
+    assert {t for t in offered["default"] if t.startswith("opencode_")} == {"opencode_worktree_remove"}
+    assert offered["allowed"] == {"read", "grep", "skill"}
+    assert offered["text"] <= {"skill"}
+
+
+@pytest.mark.parametrize("path", sorted([*(ROOT / "examples" / "opencode_account").glob("*.yaml"),
+                                         *(ROOT / "examples" / "officeqa" / "opencode_go").glob("*.yaml")]),
+                         ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_the_opencode_account_examples_load_as_hermit_loads_them(path):
+    """Each example on an OpenCode login loads as hermit loads it: OpenCode's own model name on login: opencode-go,
+    for the acting agent and for the learner (its Evolver's session, or the run's model as a text-only session)."""
+    from hermit.config import Config
+    d = Config.load(path).data
+    params = d["agent"].get("params") or {}
+    model = params.get("model")
+    signed = [params.get("login"), (model or {}).get("login") if isinstance(model, dict) else None,
+              (d["evolver"].get("params") or {}).get("login"), (d.get("llm") or {}).get("login")]
+    assert "opencode-go" in signed
+    assert not any(s and s != "opencode-go" for s in signed)
+    models = (params.get("model"), (d.get("llm") or {}).get("model"))
+    assert all("/" not in m for m in models if isinstance(m, str))       # OpenCode's own names, no reference
+
+
+
+def test_an_accounts_key_printed_in_a_kept_home_is_scrubbed_and_its_database_stays_whole(tmp_path, monkeypatch):
+    """A command of the session can print the key (`env`); what the session keeps names it instead, by a mask of the
+    key's own length, so OpenCode's SQLite database in a kept home (its sessions, resumed at the next step) stays a
+    database."""
+    import sqlite3
+    from hermit.agent.base.cli import _scrub_token
+    key = "oc-" + "k" * 37
+    monkeypatch.setenv("OPENCODE_API_KEY", key)
+    db = tmp_path / "opencode.db"
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE part (id INTEGER PRIMARY KEY, text TEXT)")
+        c.executemany("INSERT INTO part (text) VALUES (?)", [(f"row {i}",) for i in range(50)] + [(f"KEY={key}",)])
+    _scrub_token([db], "OPENCODE_API_KEY")
+    assert key.encode() not in db.read_bytes()
+    with sqlite3.connect(db) as c:
+        assert c.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert c.execute("SELECT text FROM part WHERE text LIKE 'KEY=%'").fetchone()[0].startswith(
+            "KEY=<OPENCODE_API_KEY>")
+
+
+def test_on_a_login_a_sessions_commands_cannot_reach_the_plan_every_session_obeys(fake, monkeypatch):
+    """OpenCode has no sandbox of its own: under isolation none (the task sandbox's worker, the host) the login's plan
+    is covered for the session (binds_mounts, as Claude Code's), so a command cannot pause, unthrottle or forge it."""
+    from hermit.agent.base.cli import OpenCode, _bwrap_binds
+    assert OpenCode.binds_mounts
+    if _bwrap_binds() is None:
+        pytest.skip("needs a bubblewrap that can make a mount namespace")
+    plan = fake / "plan"
+    plan.mkdir()
+    (plan / "SLOTS").write_text("4")
+    monkeypatch.setenv("OPENCODE_API_KEY", "oc-account-key")
+    monkeypatch.setenv("FAKE_OPENCODE_LOOK", str(plan))
+    work = fake / "work"
+    work.mkdir()
+    make("opencode", {"login": "opencode-go", "model": "m", "web_search": False, "home": str(fake / "home"),
+                      "plan_dir": str(plan)}).run("go", environment=work)
+    assert seen(fake)[-1]["looked"] == []                   # the plan is an empty directory inside
+    assert (plan / "SLOTS").read_text() == "4"
+
+
+@pytest.mark.parametrize("name", ["*_API_KEY", "OPENCODE_*"])
+def test_an_environment_pattern_that_would_take_the_accounts_key_into_the_sandbox_is_refused(name):
+    """The key passes by name to the sessions on the login only: a pattern that would give it to the whole sandbox (the
+    judge, the task's tools, a learner's other commands) is refused when the config loads."""
+    from hermit.config import Config
+    path = ROOT / "examples" / "opencode_account" / "run.yaml"
+    for key in ("environment.env", "sandbox.evolver.env"):
+        with pytest.raises(ValueError, match="matches OPENCODE_API_KEY"):
+            Config.load(path, [f"{key}=[{json.dumps(name)}]"])

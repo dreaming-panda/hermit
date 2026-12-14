@@ -315,7 +315,7 @@ def test_web_search_is_set_explicitly_either_way(fake, tmp_path):
 def test_what_does_not_combine_is_refused(tmp_path):
     for params, match in [({"login": "chatgpt"}, "Codex model name"),
                           ({"login": "chatgpt", "model": "m", "binding": {"ref": "fw/m"}}, "Codex model name"),
-                          ({"login": "api"}, "chatgpt or claude or absent"),
+                          ({"login": "api"}, "or absent, not 'api'"),
                           ({"backend": "claude-code", "login": "chatgpt", "model": "m"}, "Codex's sign-in"),
                           ({"backend": "claude-code", "login": "claude"}, "Claude Code model name"),
                           ({"login": "claude", "model": "m"}, "Claude Code's sign-in; agent codex"),

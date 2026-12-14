@@ -1,0 +1,45 @@
+# As run.yaml, acting through the model endpoint instead of in a workspace: the `react` agent's model is OpenCode, each
+# chat call one OpenCode session that can only reply (`agent.model: {cli: opencode, ...}`), on `login: opencode-go`.
+#
+#   export OPENCODE_API_KEY=...
+#   hermit train --config examples/opencode_account/run_react.yaml
+data:
+  tasks: ../claude_subscription/utils/benchmark/tasks       # one task directory a review (Harbor's format)
+  view: ../claude_subscription/utils/benchmark/sentiment_fields.py:sentiment_task   # the row {id, prompt}
+  train: ../claude_subscription/utils/benchmark/splits/train.txt
+  val: ../claude_subscription/utils/benchmark/splits/val.txt
+  test: ../claude_subscription/utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: ../claude_subscription/utils/benchmark/task-info
+judge:
+  path: ../claude_subscription/utils/benchmark/judge.py
+template: ace@1.0
+agent:
+  base: react
+  concurrency: 2
+  model: {cli: opencode, model: deepseek-v4.1-flash, login: opencode-go, effort: low, isolation: sandbox, timeout_s: 600,
+          timeout: 700}
+  params:
+    prompt: Complete the user's request.
+llm:                                         # the learner's model: one session per chat call (base/endpoint.py)
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: low
+  isolation: sandbox                         # the default: a bubblewrap sandbox of its own, the login's host
+  timeout_s: 600                             # one session's clock
+  timeout: 700                               # the chat client's, past the session's
+evolver:
+  name: ace
+  params:
+    max_num_rounds: 1
+    val_every: 0
+trainer:
+  run_name: opencode-account-react
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 45
+  budget:
+    tokens: 1000000
+    hours: 1

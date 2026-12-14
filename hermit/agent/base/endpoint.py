@@ -341,18 +341,18 @@ def _usage_of(result) -> dict:
 
 
 def cli_answer(agent: BaseAgent, request: dict, abort: threading.Event | None = None, *, place=None):
-    """A chat-completions request answered by one session of a CLI Base Agent (`codex`, `claude`, `pi`): a model reached
-    through the CLI (a subscription, or the Evolver's own agent) for code that calls a chat API (an Evolver's `llm`, an
-    acting pipeline's model). The system messages are the session's instructions, the rest its prompt (split_messages),
-    given on stdin; the session works in an empty workspace of its own and only replies (`text_only`: a Claude Code or
-    Pi session has no tools; a Codex session's commands are held by its sandbox or container), and its reply is the content, with its
-    token usage. `reasoning_effort` is the session's effort; max_tokens is not applied and the reply says so
-    (`unapplied`); what else a session cannot do is refused (contract_problems). A session that gave no reply is never
-    an answer (_no_reply). The session sees no files: a caller that wants a session to read files runs one itself
-    (`make(...).run`). Its event stream is kept under the agent's `log_dir` setting when there is one (the Trainer
-    gives the run's `llm_sessions/`), and is removed after the call otherwise. `place` gives the session's environment
-    from its empty workspace (cli_endpoint's: the run's sandbox, or a container); without it, a Local environment
-    there."""
+    """A chat-completions request answered by one session of a CLI Base Agent (`codex`, `claude`, `pi`, `opencode`): a
+    model reached through the CLI (a subscription, or the Evolver's own agent) for code that calls a chat API (an
+    Evolver's `llm`, an acting pipeline's model). The system messages are the session's instructions, the rest its
+    prompt (split_messages), given on stdin; the session works in an empty workspace of its own and only replies
+    (`text_only`: a Claude Code, Pi or OpenCode session has no tools; a Codex session's commands are held by its sandbox
+    or container), and its reply is the content, with its token usage. `reasoning_effort` is the session's effort;
+    max_tokens is not applied and the reply says so (`unapplied`); what else a session cannot do is refused
+    (contract_problems). A session that gave no reply is never an answer (_no_reply). The session sees no files: a
+    caller that wants a session to read files runs one itself (`make(...).run`). Its event stream is kept under the
+    agent's `log_dir` setting when there is one (the Trainer gives the run's `llm_sessions/`), and is removed after the
+    call otherwise. `place` gives the session's environment from its empty workspace (cli_endpoint's: the run's sandbox,
+    or a container); without it, a Local environment there."""
     import shutil
     import tempfile
     from pathlib import Path
@@ -430,9 +430,10 @@ def cli_problems(spec: dict) -> list[str]:
     its own (`isolation: container`, with container: {image, network, proxy}); a machine without bubblewrap runs it
     unconfined only as the run says (sandbox.enforce: best_effort, sandbox.enabled: false), which the run's records
     keep. Codex's model can run commands, and Codex's own read-only sandbox still reads the whole machine (the test
-    answers, the keys); Claude Code's and Pi's have no tools at all (the Base Agent's `text_only`), and the sandbox holds
-    what the CLI might do besides. A login is the CLI's own: chatgpt for codex, claude for claude; Pi has none, and
-    reaches its model through a `<backend>/<model>` reference."""
+    answers, the keys); Claude Code's, Pi's and OpenCode's have no tools at all (the Base Agent's `text_only`), and the
+    sandbox holds what the CLI might do besides. A login is the CLI's own: chatgpt for codex, claude for claude,
+    opencode-go or opencode-zen for opencode; Pi has none, and reaches its model through a `<backend>/<model>`
+    reference."""
     isolation = spec.get("isolation") or "sandbox"
     if spec.get("cli") == "codex":
         out = [] if isolation in ("sandbox", "container") else [CODEX_BOUNDARY]
@@ -453,8 +454,36 @@ def cli_problems(spec: dict) -> list[str]:
         if spec.get("effort") is not None and spec["effort"] not in Pi.efforts:    # the CLI would ignore it
             out.append(f"cli: pi takes effort {', '.join(Pi.efforts)}, not {spec['effort']!r}")
         return out
+    if spec.get("cli") == "opencode":
+        from hermit.agent.base.login import LOGINS, OPENCODE_PROVIDERS, mismatch
+        out = []
+        login = spec.get("login")
+        if login and login not in OPENCODE_PROVIDERS:
+            out.append(f"cli: opencode: {mismatch(login, 'opencode', 'the model sessions')}" if login in LOGINS else
+                       f"cli: opencode signs in with login: {' or '.join(OPENCODE_PROVIDERS)} (your OpenCode account) "
+                       f"or a <backend>/<model> reference, not login: {login}")
+        elif not login and not spec.get("binding"):
+            out.append("cli: opencode needs login: opencode-go or opencode-zen (your OpenCode account) or a "
+                       "<backend>/<model> reference (that backend's key)")
+        if login and spec.get("binding"):
+            out.append("cli: opencode takes login or a <backend>/<model> reference, not both")
+        if login and not spec.get("model"):
+            out.append(f"with login: {login}, model is required: an OpenCode model name (such as deepseek-v4.1-flash)")
+        if isolation not in ("sandbox", "container"):
+            out.append("cli: opencode needs isolation: sandbox (the default: a bubblewrap sandbox of its own) or "
+                       "container (a Docker container of its own, with container: {image, network, proxy}); without "
+                       "bubblewrap, sandbox.enforce: best_effort runs it unconfined and records that")
+        elif isolation == "container":
+            from hermit.environment import docker as container
+            try:
+                container.settings(spec, "opencode")
+            except ValueError as e:
+                out.append(f"cli: opencode: {e}")
+        if spec.get("web_search") is True:
+            out.append("cli: opencode: a text session has no tools, so web_search cannot be on")
+        return out
     if spec.get("cli") != "claude":
-        return [f"cli must be codex, claude or pi, not {spec.get('cli')!r}"]
+        return [f"cli must be codex, claude, pi or opencode, not {spec.get('cli')!r}"]
     out = []
     if not spec.get("binding") and spec.get("login") != "claude":
         out.append("cli: claude needs login: claude (your subscription) or a <backend>/<model> reference (that "
@@ -482,12 +511,12 @@ def cli_problems(spec: dict) -> list[str]:
 
 
 def cli_endpoint(spec: dict, log_dir=None, *, sandbox=None) -> ChatEndpoint:
-    """A chat endpoint over the CLI a spec names (`{cli: codex | claude | pi, model: ..., login: ..., ...}`), started: each
-    request is one session of that Base Agent (cli_answer). Every key but `cli` and `timeout` is the Base Agent's
-    setting (hermit.agent.base.cli). With `isolation: sandbox` (the default) every session runs in `sandbox`, the one
-    the run made for them (hermit.isolate.cli_sandbox: its empty workspace and home, its model's or its login's
-    hosts, nothing of the run); with `isolation: container` each in a container of its own. What the caller hands
-    over to close with the endpoint goes in its `closing`. Close it after use."""
+    """A chat endpoint over the CLI a spec names (`{cli: codex | claude | pi | opencode, model: ..., login: ..., ...}`),
+    started: each request is one session of that Base Agent (cli_answer). Every key but `cli` and `timeout` is the Base
+    Agent's setting (hermit.agent.base.cli). With `isolation: sandbox` (the default) every session runs in `sandbox`,
+    the one the run made for them (hermit.isolate.cli_sandbox: its empty workspace and home, its model's or its login's
+    hosts, nothing of the run); with `isolation: container` each in a container of its own. What the caller hands over
+    to close with the endpoint goes in its `closing`. Close it after use."""
     from hermit.agent.base.interface import make
     problems = cli_problems(spec)
     if problems:
@@ -533,10 +562,10 @@ def endpoint_spec(endpoint: ChatEndpoint, spec: dict) -> dict:
 
 
 def cli_model(spec: dict, log_dir=None, sandbox=None):
-    """The run's `llm` when it names a CLI (`llm: {cli: codex | claude | pi, model: ..., login: chatgpt | claude, ...}`): a
-    chat client over a ChatEndpoint over that CLI (cli_endpoint), for a model only the CLI reaches; its sessions run
-    in `sandbox`, which the Trainer makes (isolation: sandbox, the default), or each in a container of its own.
-    `close()` closes the endpoint."""
+    """The run's `llm` when it names a CLI (`llm: {cli: codex | claude | pi | opencode, model: ..., login: chatgpt |
+    claude | opencode-go | opencode-zen, ...}`): a chat client over a ChatEndpoint over that CLI (cli_endpoint), for a
+    model only the CLI reaches; its sessions run in `sandbox`, which the Trainer makes (isolation: sandbox, the
+    default), or each in a container of its own. `close()` closes the endpoint."""
     from hermit.agent.model.llm import ChatClient
     endpoint = cli_endpoint(spec, log_dir, sandbox=sandbox)
     try:

@@ -30,6 +30,12 @@ from hermit.sandbox import Sandbox
 from claude_stand import INDEX, ROOT, STREAMS, TOKEN, bwrap_works, stand  # noqa: F401 (stand: the fixture)
 from hermit.environment import Container, Local, Sandboxed
 
+
+def masked() -> str:
+    """The token as a session's records name it: its variable's name, cut or padded to the token's length."""
+    return (f"<{subscription.TOKEN_ENV}>" + "*" * len(TOKEN))[:len(TOKEN)]
+
+
 EXAMPLE = ROOT / "examples" / "claude_subscription"
 
 
@@ -107,7 +113,7 @@ def test_a_model_through_the_cli_stays_a_cli_spec_for_learning_and_acting():
     assert data["llm"]["env"]["ANTHROPIC_BASE_URL"].startswith("https://")
     data = layers(evolver={"base": "direct", "model": dict(spec)})   # the per-layer spelling of the same `llm`
     assert data["llm"] == spec
-    with pytest.raises(ValueError, match="llm.cli must be codex, claude or pi"):
+    with pytest.raises(ValueError, match="llm.cli must be codex, claude, pi or opencode"):
         normalize_config({"llm": {"cli": "aider"}, "agent": {}})
     with pytest.raises(ValueError, match="is that CLI itself"):
         normalize_config({"agent": {"name": "claude-code", "params": {"model": dict(spec)}}})
@@ -146,7 +152,7 @@ def test_a_text_session_on_either_cli_runs_in_a_sandbox_or_a_container_never_unc
     ({"backend": "codex", "login": "claude", "model": "m"}, "Claude Code's sign-in"),
     ({"backend": "claude", "login": "claude"}, "Claude Code model name"),
     ({"backend": "claude", "login": "claude", "model": "m", "binding": {"ref": "x/m"}}, "Claude Code model name"),
-    ({"backend": "claude", "login": "api", "model": "m"}, "chatgpt or claude or absent|claude or chatgpt or absent")])
+    ({"backend": "claude", "login": "api", "model": "m"}, "or absent, not 'api'")])
 def test_what_does_not_combine_on_an_acting_agent_is_refused(params, match):
     with pytest.raises(ValueError, match=match):
         acting._check(params["backend"], {"web_search": False, **params})
@@ -1263,7 +1269,7 @@ def test_the_session_sandbox_shows_nothing_of_the_machine_and_passes_nothing_of_
                 thing.close()
     saw = json.loads(message["content"])
     # the session had the token (the stand-in printed it), and what the session left names it, never shows it
-    assert saw["env"][subscription.TOKEN_ENV] == f"<{subscription.TOKEN_ENV}>" and "ANTHROPIC_API_KEY" not in saw["env"]
+    assert saw["env"][subscription.TOKEN_ENV] == masked() and "ANTHROPIC_API_KEY" not in saw["env"]
     assert saw["visible"] == {"~/.claude": False, "~/.ssh": False} and saw["user_login"] is False and saw["work"] == []
     assert saw["system"] == "S"
     record = json.loads(next(records.glob("llm-*.json")).read_text())
@@ -1420,7 +1426,7 @@ def test_a_sandboxed_acting_session_gets_the_token_and_the_plan_not_the_login(st
     assert saw["probe"]["listing"] == []                          # covered: the session sees none of the plan's files
     assert (plan / "MAX_USED").read_text() == "99" and not (plan / "PAUSE").exists()
     # the session had the token (the stand-in printed it), and what it left names it, never shows it
-    assert saw["env"][subscription.TOKEN_ENV] == f"<{subscription.TOKEN_ENV}>" and "ANTHROPIC_API_KEY" not in saw["env"]
+    assert saw["env"][subscription.TOKEN_ENV] == masked() and "ANTHROPIC_API_KEY" not in saw["env"]
     assert saw["user_login"] is False and saw["credentials"] == [] and ".credentials.json" not in saw["home"]
     assert (tmp_path / "plan" / "plan.json").is_file()
     left = [p for p in (tmp_path / "calls").rglob(".credentials.json")]
@@ -1546,7 +1552,7 @@ def test_an_acting_pipeline_takes_the_cli_as_its_model_endpoint(stand, tmp_path,
     saw = json.loads(out.output)
     assert "--restricted" in saw["args"] and saw["prompt"] == "Classify it."
     assert saw["system"].startswith("Complete the user's request.")
-    assert saw["env"][subscription.TOKEN_ENV] == f"<{subscription.TOKEN_ENV}>"      # had it; the reply never shows it
+    assert saw["env"][subscription.TOKEN_ENV] == masked()      # had it; the reply never shows it
     if sandboxed:
         assert saw["user_login"] is False
         assert list((tmp_path / "records").glob("agent-model-*.json"))   # its records apart from the learner's llm
@@ -1956,9 +1962,9 @@ def test_what_a_session_leaves_never_shows_the_token(tmp_path, monkeypatch):
     err.write_bytes(b"\xff" + TOKEN.encode() + b" x")
     outside.write_text(f"not the session's: {TOKEN}")
     (tmp_path / "linked.jsonl").symlink_to(outside)
-    base_cli._scrub_token([stream, err, tmp_path / "linked.jsonl", tmp_path / "missing.jsonl"])
-    assert TOKEN not in stream.read_text() and f"<{subscription.TOKEN_ENV}>" in stream.read_text()
-    assert err.read_bytes() == b"\xff<" + subscription.TOKEN_ENV.encode() + b"> x"
+    base_cli._scrub_token([stream, err, tmp_path / "linked.jsonl", tmp_path / "missing.jsonl"], subscription.TOKEN_ENV)
+    assert TOKEN not in stream.read_text() and masked() in stream.read_text()
+    assert err.read_bytes() == b"\xff" + masked().encode() + b" x"      # the token's length: a file's layout stays
     assert TOKEN in outside.read_text()                                  # never written through a link
 
 
@@ -2127,7 +2133,7 @@ def test_a_kept_home_never_shows_the_token_in_a_tool_result_the_cli_kept(stand, 
     kept.parent.mkdir(parents=True)
     stand.play({"case": "reply", "edit": [str(kept), f"printed: {TOKEN}"]})
     session_agent(home=home).run("go", environment=work)
-    assert kept.read_text() == f"printed: <{subscription.TOKEN_ENV}>"
+    assert kept.read_text() == f"printed: {masked()}"
 
 
 def test_a_session_stopped_by_an_exception_leaves_no_token_in_its_stream(stand, tmp_path, monkeypatch):

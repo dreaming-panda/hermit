@@ -570,8 +570,8 @@ def _cli_model(spec: dict, backends: dict[str, Backend], where: str) -> dict:
     """A model reached through a CLI: its `cli` the Base Agent's name, its model bound when it is a reference. It stays
     in this form and is never read as a chat endpoint's spec: the key or the login that pays is the session's."""
     cli = {"claude-code": "claude"}.get(spec["cli"], spec["cli"])
-    if cli not in ("codex", "claude", "pi"):
-        raise ValueError(f"{where}.cli must be codex, claude or pi, not {spec['cli']!r}")
+    if cli not in ("codex", "claude", "pi", "opencode"):
+        raise ValueError(f"{where}.cli must be codex, claude, pi or opencode, not {spec['cli']!r}")
     spec = {**spec, "cli": cli}
     return bind_agent_params(spec, cli, backends) if as_binding(spec.get("model"), backends) else spec
 

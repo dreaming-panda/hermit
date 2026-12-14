@@ -1,16 +1,21 @@
-"""One CLI session in a Docker container of its own: Codex or Claude Code, for the acting agent's `environment.image`
-and a CLI model endpoint's `isolation: container` (`llm: {cli: ...}`, `agent.params.model: {cli: ...}`).
+"""One CLI session in a Docker container of its own: Codex, Claude Code or OpenCode, for the acting agent's
+`environment.image` and a CLI model endpoint's `isolation: container` (`llm: {cli: ...}`, `agent.params.model: {cli:
+...}`).
 
 The container has: the image (the CLI, ripgrep and python3; docker/codex/ builds Codex's, docker/claude/ Claude
-Code's); the workspace and the session's home read-write, and the task's mounts (read-only unless a mount says
-otherwise), each at the path the CLI is given; a /tmp of its own; nothing else of the machine. It sits on an internal
-Docker network with no route out; its only way out is the egress proxy (docker/codex/egress_proxy.py), which opens
-tunnels to the allowed hosts (the model provider) and nothing else. The CLI's own sandbox (bubblewrap) runs inside and
-holds the session's commands: Codex's workspace-write sandbox, or Claude Code's (its settings: cli.CLAUDE_SANDBOX). The
-commands write only the workspace, /tmp and (Codex's) parts of its home, and have no network at all; bubblewrap needs
-namespaces, which Docker allows only with SYS_ADMIN, seccomp and AppArmor off. Claude Code's sandbox also gives the
-commands a process namespace with a /proc of their own, so they do not see the CLI's process; the kernel mounts that
-/proc only where no part of the container's is masked (systempaths=unconfined).
+Code's, docker/opencode/ OpenCode's); the workspace and the session's home read-write, and the task's mounts (read-only
+unless a mount says otherwise), each at the path the CLI is given; a /tmp of its own; nothing else of the machine. It
+sits on an internal Docker network with no route out; its only way out is the egress proxy
+(docker/codex/egress_proxy.py), which opens tunnels to the allowed hosts (the model provider) and nothing else.
+
+Codex's and Claude Code's own sandbox (bubblewrap) runs inside and holds the session's commands: Codex's
+workspace-write sandbox, or Claude Code's (its settings: cli.CLAUDE_SANDBOX). The commands write only the workspace,
+/tmp and (Codex's) parts of its home, and have no network at all; bubblewrap needs namespaces, which Docker allows only
+with SYS_ADMIN, seccomp and AppArmor off. Claude Code's sandbox also gives the commands a process namespace with a /proc
+of their own, so they do not see the CLI's process; the kernel mounts that /proc only where no part of the container's
+is masked (systempaths=unconfined). OpenCode has no sandbox of its own: its commands run beside the CLI, with the
+container's files and its way out through the egress proxy, and the container keeps Docker's own seccomp and AppArmor
+profiles, with no SYS_ADMIN and no new privileges (UNSANDBOXED).
 
 A secret the CLI can read from a file descriptor (Claude Code's token: `by_fd`) is passed by name like the rest of `env`,
 then moved by the container's shell into a pipe and out of the environment before the CLI starts: no process in the
@@ -22,7 +27,7 @@ agent checks that the image has Claude Code and that its sandbox starts (_claude
 The session's `container` setting names the image, the network and the proxy (for the acting agent the run
 config's `environment.image` and `environment.container`, for a CLI model endpoint its own `container`, as
 `llm.container`); each defaults to the environment's HERMIT_CODEX_IMAGE, HERMIT_CODEX_NETWORK and HERMIT_CODEX_PROXY
-(HERMIT_CLAUDE_* for Claude Code), else to the names below.
+(HERMIT_CLAUDE_* for Claude Code, HERMIT_OPENCODE_* for OpenCode), else to the names below.
 """
 from __future__ import annotations
 
@@ -44,12 +49,21 @@ DEFAULTS = {"image": ("HERMIT_CODEX_IMAGE", "hermit-codex:0.162.0"),
 CLAUDE_DEFAULTS = {"image": ("HERMIT_CLAUDE_IMAGE", "hermit-claude:2.1.318"),
                    "network": ("HERMIT_CLAUDE_NETWORK", "hermit-sandbox"),
                    "proxy": ("HERMIT_CLAUDE_PROXY", "http://hermit-egress-claude:3128")}
+OPENCODE_DEFAULTS = {"image": ("HERMIT_OPENCODE_IMAGE", "hermit-opencode:2.2.6"),
+                     "network": ("HERMIT_OPENCODE_NETWORK", "hermit-sandbox"),
+                     "proxy": ("HERMIT_OPENCODE_PROXY", "http://hermit-egress-opencode:3128")}
 # Per CLI: its defaults, what builds its image, and what its own sandbox needs of the container besides SECURITY
 CLIS = {"codex": (DEFAULTS, "docker/codex/Dockerfile", []),
-        "claude": (CLAUDE_DEFAULTS, "docker/claude/Dockerfile", ["--security-opt", "systempaths=unconfined"])}
+        "claude": (CLAUDE_DEFAULTS, "docker/claude/Dockerfile", ["--security-opt", "systempaths=unconfined"]),
+        "opencode": (OPENCODE_DEFAULTS, "docker/opencode/Dockerfile", [])}
 # Docker's default capabilities less three the sessions do not need, plus what bubblewrap needs to make namespaces
 SECURITY = ["--cap-drop", "NET_RAW", "--cap-drop", "MKNOD", "--cap-drop", "AUDIT_WRITE", "--cap-add", "SYS_ADMIN",
             "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined"]
+# A CLI with no sandbox of its own inside (OpenCode): the container is its commands' boundary, so it keeps Docker's
+# seccomp and AppArmor profiles, gets no SYS_ADMIN, and no process in it gains privileges
+UNSANDBOXED = ["--cap-drop", "NET_RAW", "--cap-drop", "MKNOD", "--cap-drop", "AUDIT_WRITE",
+               "--security-opt", "no-new-privileges"]
+OWN_SECURITY = {"opencode": UNSANDBOXED}
 LIMITS = ["--tmpfs", "/tmp:size=4g", "--pids-limit", "2048", "--memory", "6g"]
 MISSING = "hermit: mount missing:"          # what the container prints, and exits 75, when a mount did not arrive
 CLAUDE_MIN = (2, 1, 318)                    # Claude Code whose sandbox settings were checked here (cli.CLAUDE_SANDBOX)
@@ -158,7 +172,8 @@ def run(command: list[str], *, conf: dict[str, str], work: Path, home: Path, mou
     check_mounts = "".join(f"test -e {shlex.quote(str(m.target))} || {{ echo {shlex.quote(MISSING)} "
                            f"{shlex.quote(str(m.target))} >&2; exit 75; }}; " for m in mounts)
     cmd = [docker, "run", "--rm", *(["-i"] if stdin is not None else []), "--name", name, "--label", "hermit-session=1", "--network", conf["network"],
-           "--read-only", *LIMITS, *SECURITY, *CLIS[backend][2], "--user", f"{os.getuid()}:{os.getgid()}",
+           "--read-only", *LIMITS, *OWN_SECURITY.get(backend, SECURITY), *CLIS[backend][2],
+           "--user", f"{os.getuid()}:{os.getgid()}",
            *_bind(work, work, False), *_bind(home, home, False),
            *(a for m in mounts for a in _bind(m.source, m.target, m.readonly)),
            "-w", str(work), "-e", f"HOME={home}", "-e", f"HTTPS_PROXY={conf['proxy']}",

@@ -196,7 +196,7 @@ def test_a_config_loads_as_hermit_loads_it(path):
     # no download needed: a config names its benchmark's files, not its tasks
     config = Config.load(path)                           # a key hermit does not know, a `run:` block say, fails here
     d = config.data
-    assert d["agent"]["name"] in ("codex", "claude-code") and d["environment"]["harbor"]
+    assert d["agent"]["name"] in ("codex", "claude-code", "opencode") and d["environment"]["harbor"]
     assert (d["judge"]["path"], d["judge"]["name"]) in (("hermit.task.verify", "environment"),
                                                         ("../utils/judge.py", "score"))
     read_manifest(config.template_dir())                 # hermit eval reads the template's id (its tree's folder)

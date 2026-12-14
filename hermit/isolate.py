@@ -113,7 +113,8 @@ def validate(config) -> None:
                 codex_login.LOGINS.get(spec.get("login")) != {"claude-code": "claude"}.get(spec["cli"], spec["cli"]):
             raise ValueError(f"{where}.cli runs in a sandbox of its own that reaches only its model's hosts: give its "
                              "model as a `<backend>/<model>` reference or its CLI's login (`login: chatgpt` for codex, "
-                             "`login: claude` for claude) (or isolation: container)")
+                             "`login: claude` for claude, `login: opencode-go` or `opencode-zen` for opencode) (or "
+                             "isolation: container)")
     if env.get("network") not in NETWORK_MODES:
         raise ValueError(f"environment.network must be one of {list(NETWORK_MODES)}, not {env.get('network')!r}")
     if env.get("allowed_hosts") and env["network"] != "allowlist":
@@ -142,16 +143,18 @@ def validate(config) -> None:
     for key in ("allowed_hosts", "env"):
         if evolver.get(key) is not None and not isinstance(evolver[key], list):
             raise ValueError(f"sandbox.evolver.{key} must be a list")
-    # A Claude login's token passes by name to the sessions on the login only, never as a sandbox's variable (which the
-    # judge, the task's tools and a learner's other commands get too): a pattern that would take it in is refused. The
-    # name itself, written out, is a deliberate grant (a task whose own code runs Claude Code on the token).
+    # A login's credential (Claude Code's token, an OpenCode account's key) passes by name to the sessions on the login
+    # only, never as a sandbox's variable (which the judge, the task's tools and a learner's other commands get too): a
+    # pattern that would take it in is refused. The name itself, written out, is a deliberate grant (a task whose own
+    # code runs the CLI on it).
     for where, names in (("environment.env", env.get("env")), ("sandbox.evolver.env", evolver.get("env"))):
         for name in names or ():
-            if isinstance(name, str) and name != codex_login.TOKEN_ENV and any(c in name for c in "*?[") and \
-                    fnmatch.fnmatchcase(codex_login.TOKEN_ENV, name):
-                raise ValueError(f"{where}: {name!r} matches {codex_login.TOKEN_ENV}, a Claude login's token, which "
-                                 "passes by name to the sessions on the login and to nothing else in the sandbox; "
-                                 "name the variables you mean (or the token's own name, to grant it on purpose)")
+            for credential in sorted(set(codex_login.CREDENTIAL_ENV.values())):
+                if isinstance(name, str) and name != credential and any(c in name for c in "*?[") and \
+                        fnmatch.fnmatchcase(credential, name):
+                    raise ValueError(f"{where}: {name!r} matches {credential}, a login's credential, which passes by "
+                                     "name to the sessions on the login and to nothing else in the sandbox; name the "
+                                     "variables you mean (or the credential's own name, to grant it on purpose)")
     mode = judge.get("mode") or "host"
     if mode not in JUDGE_MODES:
         raise ValueError(f"judge.mode must be one of {list(JUDGE_MODES)}, not {mode!r}")
@@ -183,9 +186,7 @@ def validate(config) -> None:
             raise ValueError(f"agent.params.login is {' or '.join(sorted(codex_login.LOGINS))} or absent, not "
                              f"{login!r}")
         if own != kind:
-            raise ValueError(f"login: {login} is {'Codex' if own == 'codex' else 'Claude Code'}'s sign-in; the acting "
-                             f"agent runs {'Codex' if kind == 'codex' else 'Claude Code'}, which takes login: "
-                             f"{'chatgpt' if kind == 'codex' else 'claude'}")
+            raise ValueError(codex_login.mismatch(login, kind, "the acting agent's sessions"))
         if not params.get("model") or params.get("binding"):
             raise ValueError(f"with login: {login}, agent.model is the CLI's own model name (agent.model.name), not "
                              "empty or a <backend>/<model> reference")
@@ -205,9 +206,10 @@ def validate(config) -> None:
         if problems:
             raise ValueError("; ".join(problems))
     if env.get("image"):
-        if kind not in ("codex", "claude"):
-            raise ValueError("environment.image runs a CLI acting agent (codex or claude) in a container: agent.base "
-                             "(or agent.name) must be codex or claude")
+        from hermit.environment.docker import CLIS as CONTAINER_CLIS     # the CLIs with an image recipe
+        if kind not in CONTAINER_CLIS:
+            raise ValueError("environment.image runs a CLI acting agent (codex, claude or opencode) in a container: "
+                             "agent.base (or agent.name) must be codex, claude or opencode")
         if env.get("packages") or env.get("read"):
             raise ValueError("environment.packages and environment.read build a bubblewrap sandbox; with "
                              "environment.image the image holds the agent's world")
@@ -220,7 +222,8 @@ def validate(config) -> None:
     if not reason and kind and not params.get("binding") and codex_login.LOGINS.get(params.get("login")) != kind:
         raise ValueError("a CLI acting agent in the task sandbox signs in through a model reference (agent.params.model:"
                          " <backend>/<model>, its key variable passed in) or its CLI's login (login: chatgpt for "
-                         "Codex, its copy passed in; login: claude for Claude Code, its token passed by name); the "
+                         "Codex, its copy passed in; login: claude for Claude Code, its token passed by name; login: "
+                         "opencode-go or opencode-zen for OpenCode, its key passed by name); the "
                          "CLI's own sign-in from your home is not copied into the sandbox")
     if reason and mode != "host" and s["enabled"]:          # with the sandbox off every judge runs in this process
         raise ValueError(f"judge.mode {mode} runs the judge in the task sandbox, but the pipeline runs on the host "
@@ -540,11 +543,10 @@ class SandboxedAgent:
         program = program_paths(CLIS[self.cli].program) if self.cli else []   # a CLI and its node, as installed
         # A CLI agent on a login waits for the login's plan with every session on the machine: the plan's directory
         # (its PAUSE, MAX_USED, SLOTS and report) is the one outside, shared into every call; the worker inside runs
-        # the Base Agent's wait, slot and holds there. A ChatGPT login's file is copied in; a Claude login signs in
-        # with its token, passed by name.
+        # the Base Agent's wait, slot and holds there. A ChatGPT login's file is copied in; a Claude login and an
+        # OpenCode account sign in with their credential, passed by name.
         login = self.params.get("login")
         self.chatgpt = self.cli == "codex" and login == "chatgpt"
-        self.claude_login = self.cli == "claude" and login == "claude"
         # Under its real name: the sandbox shows a linked path under both names, and the session's cover (the Base
         # Agent's _bound) hides the one it is given.
         self.plan = codex_login.plan_dir(self.params.get("plan_dir"), login).resolve() \
@@ -588,9 +590,10 @@ class SandboxedAgent:
         params = {**self.params, "logs": str(work / "logs"), "workspaces": str(work / "workspaces")}
         from hermit.adapter.session import ENV_ENFORCE
         env = framework_env({ENV_ENFORCE: self.enforce})
-        # A Claude login's token passes by name for this call's worker only (keep), never through the sandbox's
-        # env_allow: a shared judge is this sandbox again, and it gets no keep.
-        keep = [ENV_ENFORCE, *([codex_login.TOKEN_ENV] if self.claude_login else [])]
+        # A login's credential (a Claude login's token, an OpenCode account's key) passes by name for this call's worker
+        # only (keep), never through the sandbox's env_allow: a shared judge is this sandbox again, and it gets no keep.
+        credential = codex_login.CREDENTIAL_ENV.get(self.params.get("login")) if self.plan is not None else None
+        keep = [ENV_ENFORCE, *([credential] if credential else [])]
         if self.chatgpt:     # inside, the agent keeps this call's copy in its workspaces; the shared one is out here
             params["login_root"] = str(work / "workspaces")
         if self.plan is not None:
@@ -748,6 +751,8 @@ def cli_sandbox(spec: dict, *, records: Path | None = None, enabled: bool = True
     absent = list(probe_absent)
     if login == "claude":                # the user's own sign-in, and the plan every session on the machine obeys
         absent += [Path.home() / ".claude" / ".credentials.json", codex_login.plan_dir(spec.get("plan_dir"), "claude")]
+    if codex_login.LOGINS.get(login) == "opencode":       # likewise OpenCode's (its key passes by name)
+        absent += [CLIS["opencode"].user_home(), codex_login.plan_dir(spec.get("plan_dir"), login)]
     records = Path(records) if records else None
     proxy = AllowlistProxy(allow, log=records / f"network-{role}.jsonl" if records else None) if allow else None
     try:
@@ -957,13 +962,14 @@ def task_environments(config, *, log=None):
                          "agent a <backend>/<model> reference, or run the CLI itself as the agent (agent.base)")
     backend = str(_cli_kind(d["agent"].get("name"), params) or "")      # the CLI the agent runs, `cli` too
     binding = params.get("binding")
-    if backend in ("codex", "claude") and not binding and not params.get("login"):
+    from hermit.agent.base.cli import REMOTE_INSTALL          # the CLIs a task's Harbor environment runs
+    if backend in REMOTE_INSTALL and not binding and not params.get("login"):
         # the runner's refusal: a CLI in a task's container signs in by the run's model binding or a named login, never
         # by a sign-in of this machine's own it would carry there
         raise ValueError(f"agent {backend} in Harbor's environments needs a model binding (agent.model: <backend>/"
-                         "<model>) or a login (login: chatgpt | claude)")
+                         "<model>) or a login (login: chatgpt | claude | opencode-go | opencode-zen)")
     freehand = d["agent"].get("name") == "freehand"
-    in_container = model if freehand else binding if backend in ("codex", "claude") else None
+    in_container = model if freehand else binding if backend in REMOTE_INSTALL else None
     if isinstance(in_container, dict):
         # An in-container model client cannot reach a model served on this machine's loopback.
         from urllib.parse import urlsplit
@@ -981,7 +987,7 @@ def task_environments(config, *, log=None):
     # agent's commands do not pass themselves (the runner's harbor_env): the switches to Codex's own ChatGPT file, the
     # Claude subscription's token, and for Claude Code another bill's or a parent session's variables
     from hermit.agent.base.cli import CLAUDE_BILLING, CLAUDE_INHERITED
-    drop = ["CODEX_FORCE_AUTH_JSON", "CODEX_AUTH_JSON_PATH", codex_login.TOKEN_ENV]
+    drop = ["CODEX_FORCE_AUTH_JSON", "CODEX_AUTH_JSON_PATH", *sorted(set(codex_login.CREDENTIAL_ENV.values()))]
     if freehand:
         drop.extend(model_keys)
     if params.get("backend") in ("claude", "claude-code") or d["agent"].get("name") in ("claude-code", "claude"):

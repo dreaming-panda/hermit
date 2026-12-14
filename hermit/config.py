@@ -171,13 +171,14 @@ def layered(data: dict, base_dir: Path | None = None) -> None:
     if base not in ("codex", "claude", "claude-code", "pi", "opencode", "dsh", "hermes", "direct"):
         raise ValueError(f"evolver.base must be codex, claude, pi, opencode, dsh, hermes or direct, not {base!r}")
     params = dict(evolver.get("params") or {})
-    if base == "pi" and _calls_the_runs_model(evolver.get("name"), base_dir):
+    if base in ("pi", "opencode") and _calls_the_runs_model(evolver.get("name"), base_dir):
         if data.get("llm") is not None:
-            raise ValueError("evolver.base: pi makes the run's model Pi, and llm names it too: give one")
-        llm: dict = {"cli": "pi"}
+            raise ValueError(f"evolver.base: {base} makes the run's model {'Pi' if base == 'pi' else 'OpenCode'}, "
+                             "and llm names it too: give one")
+        llm: dict = {"cli": base}
         _model(llm, model if model is not None else data.get("model"), "evolver")
-        for key, value in (sections.get("pi") or {}).items():
-            _put(llm, key, value, "evolver.pi")
+        for key, value in (sections.get(base) or {}).items():
+            _put(llm, key, value, f"evolver.{base}")
         data["llm"] = llm
         evolver["params"] = params
         return

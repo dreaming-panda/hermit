@@ -1,0 +1,40 @@
+# As run.yaml, learning with an OpenCode session that edits the adapter (the `opencode` Evolver, on the prompt-only
+# template), both roles on `login: opencode-go`.
+#
+#   export OPENCODE_API_KEY=...
+#   hermit train --config examples/opencode_account/run_workspace_learner.yaml
+data:
+  tasks: ../claude_subscription/utils/benchmark/tasks       # one task directory a review (Harbor's format)
+  view: ../claude_subscription/utils/benchmark/sentiment_fields.py:sentiment_task   # the row {id, prompt}
+  train: ../claude_subscription/utils/benchmark/splits/train.txt
+  val: ../claude_subscription/utils/benchmark/splits/val.txt
+  test: ../claude_subscription/utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: ../claude_subscription/utils/benchmark/task-info
+judge:
+  path: ../claude_subscription/utils/benchmark/judge.py
+template: prompt-only@1.0
+agent:
+  base: opencode                             # Layer 2: the OpenCode CLI, in a workspace
+  concurrency: 2
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: low}   # Layer 1: the account, by OpenCode's model name
+  opencode: {web_search: false, timeout_s: 600, retries: 2, retry_wait_s: 30}
+evolver:
+  name: opencode
+  base: opencode
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: low}
+  opencode: {web_search: false}
+  params:
+    tools: [check_spec]
+environment:
+  network: no-network                        # the default: the acting session reaches its model (opencode.ai) and
+                                             # nothing else; the key passes by name (see the guide's boundaries)
+trainer:
+  run_name: opencode-account-workspace
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 45
+  budget:
+    tokens: 2000000
+    hours: 1

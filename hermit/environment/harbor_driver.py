@@ -48,6 +48,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -581,7 +582,7 @@ class Driver:
                                      f"printf '\\n{VERSION_END}\\n'; exit \"$c\"", user="root")
         text = got.stdout or ""
         said = text.split(VERSION_BEGIN, 1)[-1].split(VERSION_END, 1)[0].strip() if VERSION_BEGIN in text else ""
-        found = self._installer(str(item["agent"])).parse_version(said) if got.return_code == 0 and said else None
+        found = self._parse_version(str(item["agent"]), said) if got.return_code == 0 and said else None
         if not found or (version and found != version):
             log(f"setup: the mounted {binary} does not run here as {version or 'any version'} ({said[:200]!r}): "
                 "installing it")
@@ -616,9 +617,20 @@ class Driver:
         await environment.exec(f"chmod 644 {shlex.quote(target)}", user="root")
 
     def _installer(self, name: str, version=None):
+        if name not in {a.value for a in AgentName}:
+            raise HarborDriverError(f"this Harbor has no installed agent {name!r}: upgrade Harbor, or mount the "
+                                    "machine's CLI (its `bin` and environment.harbor.mounts)")
         logs = self.trial.paths.trial_dir / "install" / name
         logs.mkdir(parents=True, exist_ok=True)
         return AgentFactory.create_agent_from_name(AgentName(name), logs_dir=logs, version=version)
+
+    def _parse_version(self, name: str, said: str):
+        """The version a CLI's --version said, as Harbor's installed agent of that name reads it; where this Harbor has
+        no such agent (OpenCode 2's, opencode-v2, before Harbor 0.28), the first x.y.z it printed."""
+        if name in {a.value for a in AgentName}:
+            return self._installer(name).parse_version(said)
+        found = re.search(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", said)
+        return found.group(0) if found else None
 
     async def phase(self, instruction: str, environment) -> None:
         """The bridge's run: the agent phase, Hermit's commands relayed until `done`, Harbor's timeout or a

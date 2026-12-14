@@ -1,0 +1,57 @@
+# OfficeQA Full with OpenCode acting and learning on an OpenCode Go subscription, as smoke.yaml (see its header): the
+# paper split's 50 training questions in steps of 5 for 2 epochs (20 learner steps), then the 172 test questions, one
+# pass.
+#
+#   export OPENCODE_API_KEY=...
+#   hermit train --config examples/officeqa/opencode_go/run.yaml
+#   hermit eval --config examples/officeqa/opencode_go/run.yaml --adapter final
+#   hermit eval --config examples/officeqa/opencode_go/run.yaml --adapter ../utils/benchmark/seed_adapter
+#   hermit eval --config examples/officeqa/opencode_go/run.yaml --adapter none
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/officeqa_fields.py:officeqa_task   # each task as the row SkillOpt's loader gives
+  train: ../utils/benchmark/splits/train.txt
+  val: ../utils/benchmark/splits/val.txt
+  test: ../utils/benchmark/splits/test.txt
+  step_size: 5
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: opencode                       # Layer 2: OpenCode as a Base Agent (hermit/agent/base/cli.py)
+  concurrency: 8
+  params:                              # Layer 3: the Acting Agent with OfficeQA's task functions
+    prompt: ../utils/prompt.md
+    prepare: ../utils/task.py:prepare  # task.md and the corpus under docs/
+    answer: ../utils/task.py:answer    # the last <answer>...</answer>
+    collect: ../utils/task.py:collect  # task.md into the log
+    workspaces: ~/.cache/hermit/officeqa-opencode-actor
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}   # Layer 1: the Go subscription's model
+  opencode:                            # Layer 2: how OpenCode runs
+    web_search: false
+    timeout_s: 3600
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+start_from: ../utils/benchmark/seed_adapter  # SkillOpt's initial OfficeQA skill
+evolver:
+  name: opencode                       # the built-in OpenCode AgentEvolver
+  base: opencode
+  resume: false                        # a fresh session every step
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}
+  opencode: {web_search: false}
+  params:
+    tools: [check_spec]
+environment:                         # the acting agent: OpenCode in a container of its own
+  image: "hermit-opencode:2.2.6"
+  container: {"network": "oq-sandbox", "proxy": "http://oq-egress-opencode:3128"}
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-run
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-run
+  epochs: 2
+  budget: {usd: null, hours: 12}     # a subscription has no per-token cost: the time bounds the run
+  call_timeout_min: 90
+eval:
+  repeats: 1

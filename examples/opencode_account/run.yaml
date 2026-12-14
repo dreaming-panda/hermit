@@ -1,0 +1,57 @@
+# Acting and learning on your own OpenCode account (docs/guides/opencode-account.md), on the nine sentiment tasks of
+# ../claude_subscription/. The acting agent is OpenCode in a workspace (`agent.base: opencode` with
+# `login: opencode-go`), and the learner is ACE, whose Reflector and Curator only exchange text with their model: each
+# of its chat calls is one OpenCode session that can only reply (`llm: {cli: opencode, ...}`). The account's API key
+# is the only credential:
+#
+#   export OPENCODE_API_KEY=...      # with `read -r -s OPENCODE_API_KEY` so that it stays out of your history
+#   hermit check --config examples/opencode_account/run.yaml --no-probe
+#   hermit train --config examples/opencode_account/run.yaml
+#   hermit eval --config examples/opencode_account/run.yaml --adapter final
+#
+# run_react.yaml acts through the same model endpoint instead of in a workspace; run_workspace_learner.yaml learns with
+# an OpenCode session that edits the adapter. Every session runs in a bubblewrap sandbox (Linux) that reaches
+# opencode.ai and nothing else: the acting agent's in the task sandbox, each chat call's in one of its own. Sessions on
+# the login share its plan: the files under ~/.cache/hermit/opencode-login/plan/ pause them (PAUSE) and cap the
+# sessions at once (SLOTS).
+data:
+  tasks: ../claude_subscription/utils/benchmark/tasks       # one task directory a review (Harbor's format)
+  view: ../claude_subscription/utils/benchmark/sentiment_fields.py:sentiment_task   # the row {id, prompt}
+  train: ../claude_subscription/utils/benchmark/splits/train.txt
+  val: ../claude_subscription/utils/benchmark/splits/val.txt
+  test: ../claude_subscription/utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: ../claude_subscription/utils/benchmark/task-info
+judge:
+  path: ../claude_subscription/utils/benchmark/judge.py
+template: ace@1.0
+agent:
+  base: opencode                             # Layer 2: the OpenCode CLI, in a workspace
+  concurrency: 2
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: low}   # Layer 1: the account, by OpenCode's model name
+  opencode: {web_search: false, timeout_s: 600, retries: 2, retry_wait_s: 30}
+llm:                                         # the learner's model: one session per chat call (base/endpoint.py)
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: low
+  isolation: sandbox                         # the default: a bubblewrap sandbox of its own, the login's host
+  timeout_s: 600                             # one session's clock
+  timeout: 700                               # the chat client's, past the session's
+evolver:
+  name: ace
+  params:
+    max_num_rounds: 1
+    val_every: 0
+environment:
+  network: no-network                        # the default: the acting session reaches its model (opencode.ai) and
+                                             # nothing else; the key passes by name (see the guide's boundaries)
+trainer:
+  run_name: opencode-account
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 45
+  budget:
+    tokens: 2000000
+    hours: 1

@@ -1,4 +1,5 @@
-"""The user's own subscription on a coding-agent CLI (`agent.params.login`): no API key and no per-token price.
+"""The user's own sign-in on a coding-agent CLI (`agent.params.login`): a subscription with no per-token price, or an
+OpenCode account.
 
 `login: chatgpt` is Codex on a ChatGPT account signed in with `codex login`. One copy of the login is kept for every
 session, acting and learning alike (`ROOT/login/auth.json`, outside any run's directory); every session's home starts
@@ -17,8 +18,14 @@ developers "may not collect, store, or intermediate Claude.ai credentials" may c
 serve other users, and this reads them cautiously. Running the official CLI yourself on that sign-in (`claude -p` from
 your own scripts included) is ordinary use the terms permit; only this tool's holding of it is avoided.
 
-A sandbox that runs a login's sessions allows the hosts they reach (`hosts`); the token passes by name with each
-session that runs on it, never to the sandbox's other commands.
+`login: opencode-go` and `login: opencode-zen` are OpenCode on the user's OpenCode account (its Go subscription, its Zen
+balance), signed in with the account's API key, which the user exports as OPENCODE_API_KEY (OpenCode's own variable
+for its hosted providers). The session runs OpenCode's own provider of that name (OPENCODE_PROVIDERS), so every
+request is the official CLI's, as the Go terms ask; the key passes through the environment, under a name of the
+session's own, and nothing here reads, keeps or copies it, nor anything of the user's OpenCode data folder.
+
+A sandbox that runs a login's sessions allows the hosts they reach (`hosts`); the credential (CREDENTIAL_ENV) passes by
+name with each session that runs on it, never to the sandbox's other commands.
 """
 from __future__ import annotations
 
@@ -38,15 +45,29 @@ import subprocess
 import threading
 import time
 
-LOGINS = {"chatgpt": "codex", "claude": "claude"}             # a `login`: the CLI it signs in
+LOGINS = {"chatgpt": "codex", "claude": "claude",              # a `login`: the CLI it signs in
+          "opencode-go": "opencode", "opencode-zen": "opencode"}
 # the CLIs that sign in only through a <backend>/<model> reference
-NO_LOGIN = ("pi", "mini-swe-agent", "opencode", "dsh", "hermes")
+NO_LOGIN = ("pi", "mini-swe-agent", "dsh", "hermes")
+LABELS = {"codex": "Codex", "claude": "Claude Code", "opencode": "OpenCode"}
+OWN_LOGINS = {cli: tuple(login for login, own in LOGINS.items() if own == cli) for cli in LABELS}
 FILE = "auth.json"
 ROOT = Path.home() / ".cache" / "hermit" / "codex-login"      # the shared copy: ROOT/login/auth.json
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"                         # the token of `claude setup-token`, the user's to export
 CLAUDE_HOSTS = ("api.anthropic.com",)                         # what a session on the token reaches (no refresh host)
-HOSTS = {"chatgpt": ("chatgpt.com", "auth.openai.com"), "claude": CLAUDE_HOSTS}   # what a login's sessions reach
+# OpenCode's hosted providers (its OpenCode account: the Go subscription, the Zen balance), as OpenCode names them
+# itself; a session on one runs OpenCode's own provider of that name, its key from OpenCode's own variable
+OPENCODE_PROVIDERS = {"opencode-go": "opencode-go", "opencode-zen": "opencode"}
+OPENCODE_KEY_ENV = "OPENCODE_API_KEY"                         # the account's API key, the user's to export
+OPENCODE_HOSTS = ("opencode.ai",)
+HOSTS = {"chatgpt": ("chatgpt.com", "auth.openai.com"), "claude": CLAUDE_HOSTS,   # what a login's sessions reach
+         "opencode-go": OPENCODE_HOSTS, "opencode-zen": OPENCODE_HOSTS}
 CLAUDE_MIN_VERSION = (2, 1, 248)                              # --restricted, which a text session needs
+OPENCODE_MIN_VERSION = (2, 2, 6)                              # the release whose config and stream are read here
+NO_OPENCODE_KEY = (f"login: opencode-go and opencode-zen sign in with the API key of your OpenCode account "
+                   f"(opencode.ai, Console > API keys), in {OPENCODE_KEY_ENV}, which is not set: export it "
+                   "(docs/guides/opencode-account.md)")
+CREDENTIAL_ENV = {"claude": TOKEN_ENV, "opencode-go": OPENCODE_KEY_ENV, "opencode-zen": OPENCODE_KEY_ENV}   # by name
 NO_TOKEN = (f"login: claude signs in with the token `claude setup-token` prints, in {TOKEN_ENV}, which is not set: run "
             "`claude setup-token` once and export the token (docs/guides/claude-subscription.md)")
 
@@ -188,6 +209,7 @@ def take_back(root: Path, path: Path, within: Path | None = None) -> None:
 # is no answer. (Ported from the OfficeQA GPT-5.6-Luna work, examples/officeqa/utils/agent/codex_login.py in PR #54.)
 PLAN = ROOT / "plan"
 CLAUDE_PLAN = Path.home() / ".cache" / "hermit" / "claude-login" / "plan"
+OPENCODE_PLAN = Path.home() / ".cache" / "hermit" / "opencode-login" / "plan"
 LOCKS = ".slot-locks"                     # not "slots": SLOTS and slots/ are one name on a case-insensitive disk
 MAX_WAIT_S = 12 * 3600                    # how long a session waits for the plan before it gives up (unavailable)
 LONGEST_HOLD_S = 31 * 86400               # no window resets later than this: a reset past it is a report's mistake
@@ -207,7 +229,9 @@ def config_lines() -> list[str]:
 def plan_dir(plan: Path | str | None = None, login: str | None = None) -> Path:
     """The plan's directory: the one given (`~` expanded, made absolute where it is resolved: the parent resolves it
     before a worker in another directory gets it), else the machine's one for the login."""
-    return Path(os.path.expanduser(str(plan))).absolute() if plan else CLAUDE_PLAN if login == "claude" else PLAN
+    if plan:
+        return Path(os.path.expanduser(str(plan))).absolute()
+    return CLAUDE_PLAN if login == "claude" else OPENCODE_PLAN if LOGINS.get(login) == "opencode" else PLAN
 
 
 # The plan's directory is shared with the sessions it steers (a task sandbox binds it, and a session's commands may run
@@ -633,19 +657,39 @@ def evolver_problems(params: dict | None) -> list[str]:
     own = LOGINS.get(login)
     backend = {"claude-code": "claude"}.get(params.get("backend"), params.get("backend"))
     if backend in NO_LOGIN:
-        out.append(f"login: {login} is a Codex or Claude Code sign-in; the {backend} Evolver signs in through its "
-                   "model reference (evolver.model: <backend>/<model>)")
-    if own is not None and backend in ("codex", "claude") and own != backend:
-        out.append(f"login: {login} is {'Codex' if own == 'codex' else 'Claude Code'}'s sign-in; the Evolver's "
-                   f"sessions run {'Codex' if backend == 'codex' else 'Claude Code'}, which takes login: "
-                   f"{'chatgpt' if backend == 'codex' else 'claude'}")
-    if own == "claude" and not params.get("model"):
-        out.append("login: claude runs the model it is given by name (a Claude Code model name): give "
+        out.append(f"login: {login} is a Codex, Claude Code or OpenCode sign-in; the {backend} Evolver signs in "
+                   "through its model reference (evolver.model: <backend>/<model>)")
+    if own is not None and backend in LABELS and own != backend:
+        out.append(mismatch(login, backend, "the Evolver's sessions"))
+    if own in ("claude", "opencode") and not params.get("model"):
+        out.append(f"login: {login} runs the model it is given by name ({'an' if own == 'opencode' else 'a'} "
+                   f"{LABELS[own]} model name): give "
                    "evolver.model.name")
-    if own == "claude" and params.get("binding"):
-        out.append("login: claude is the subscription, and a <backend>/<model> reference (evolver.model.ref) pays "
+    if own in ("claude", "opencode") and params.get("binding"):
+        out.append(f"login: {login} is your own sign-in, and a <backend>/<model> reference (evolver.model.ref) pays "
                    "with that backend's key, which every session on the login refuses: give evolver.model.name")
     return out
+
+
+def opencode_model_problem(params: dict, who: str) -> str | None:
+    """Why an OpenCode session's settings name no model it can reach (neither a bound provider nor a model name on the
+    account's login: what OpenCode._sign_in refuses), for `who`, found before a method's first step; None: they do."""
+    if params.get("provider") or (params.get("login") in OPENCODE_PROVIDERS and params.get("model")):
+        return None
+    return (f"{who} takes its model from a <backend>/<model> reference (evolver.base: opencode and evolver.model), "
+            "or a model name with login: opencode-go or opencode-zen")
+
+
+def no_credential(login: str | None) -> str:
+    """Why a session on `login` was not run: its credential (CREDENTIAL_ENV) is not set."""
+    return NO_OPENCODE_KEY if CREDENTIAL_ENV.get(login) == OPENCODE_KEY_ENV else NO_TOKEN
+
+
+def mismatch(login: str, cli: str, who: str) -> str:
+    """The message for a login given to a CLI it does not sign in."""
+    own = LOGINS[login]
+    takes = " or ".join(f"login: {name}" for name in OWN_LOGINS[cli])
+    return f"login: {login} is {LABELS[own]}'s sign-in; {who} run {LABELS[cli]}, which takes {takes}"
 
 
 def problems_of(login: str, program: str | None = None, contained: bool = False,
@@ -660,18 +704,20 @@ def problems_of(login: str, program: str | None = None, contained: bool = False,
     if cli == "codex":
         return [] if source().is_file() or master(root).is_file() else \
             [f"login: chatgpt, but there is no Codex login at {source()} or {master(root)} (run `codex login`)"]
-    out = [] if os.environ.get(TOKEN_ENV) else [NO_TOKEN]
+    out = [] if os.environ.get(CREDENTIAL_ENV[login]) else [no_credential(login)]
+    default, minimum, update = {"claude": ("claude", CLAUDE_MIN_VERSION, "`claude update`"),
+                                "opencode": ("opencode", OPENCODE_MIN_VERSION, "`opencode upgrade`")}[cli]
     if contained:
         return out
-    found = shutil.which(program or "claude")
+    found = shutil.which(program or default)
     if found is None:
-        return out + [f"login: claude needs the Claude Code CLI, and {program or 'claude'} is not on PATH"]
+        return out + [f"login: {login} needs the {LABELS[cli]} CLI, and {program or default} is not on PATH"]
     try:
         text = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired):
         text = ""
     version = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", text)
-    if version and tuple(map(int, version.groups())) < CLAUDE_MIN_VERSION:
-        out.append(f"login: claude needs Claude Code {'.'.join(map(str, CLAUDE_MIN_VERSION))} or later, not "
-                   f"{'.'.join(version.groups())} (`claude update`)")
+    if version and tuple(map(int, version.groups())) < minimum:
+        out.append(f"login: {login} needs {LABELS[cli]} {'.'.join(map(str, minimum))} or later, not "
+                   f"{'.'.join(version.groups())} ({update})")
     return out

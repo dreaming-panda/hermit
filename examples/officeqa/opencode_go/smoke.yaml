@@ -1,0 +1,72 @@
+# Smoke: 4 training questions in 1 epoch of 2 steps, 4 test questions, one pass. OpenCode acts and learns on an
+# OpenCode Go subscription (`login: opencode-go`: the account's key in OPENCODE_API_KEY;
+# docs/guides/opencode-account.md), DeepSeek V4.1 Flash at medium effort.
+# The acting agent is the Codex harness's (OfficeQA's task functions, utils/task.py: the question with its parsed
+# pages as task.md, the whole corpus under docs/, the last <answer>...</answer>; one session of up to 3,600 s) with
+# OpenCode in place of Codex, each session in a container of its own (docker/opencode/, the egress proxy letting
+# through opencode.ai only). The learner is the OpenCode AgentEvolver on the prompt-only template, from SkillOpt's
+# initial skill: after each step one fresh OpenCode session reads the step's trajectories and scores and rewrites
+# ADAPTER.md, its tools gated to check_spec. run.yaml is the paper split's 50 / 172.
+#
+# The image and the egress proxy this config names (oq-egress-opencode on oq-sandbox, letting through opencode.ai:443
+# only), once, from the repository root:
+#
+#   cp "$(command -v opencode)" docker/opencode/opencode
+#   docker build --build-context codex=docker/codex -t hermit-opencode:2.2.6 docker/opencode
+#   docker network create --internal oq-sandbox          # once, if the Codex harness's setup has not
+#   docker run -d --name oq-egress-opencode --restart unless-stopped --read-only --network bridge \
+#     hermit-opencode:2.2.6 python3 -u /opt/egress_proxy.py 3128 opencode.ai:443
+#   docker network connect oq-sandbox oq-egress-opencode
+#
+#   export OPENCODE_API_KEY=...
+#   hermit check --config examples/officeqa/opencode_go/smoke.yaml --no-probe
+#   hermit train --config examples/officeqa/opencode_go/smoke.yaml
+#   hermit eval --config examples/officeqa/opencode_go/smoke.yaml --adapter final
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/officeqa_fields.py:officeqa_task   # each task as the row SkillOpt's loader gives
+  train: ../utils/benchmark/splits/smoke_train.txt
+  val: ../utils/benchmark/splits/smoke_val.txt
+  test: ../utils/benchmark/splits/smoke_test.txt
+  step_size: 2
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: opencode                       # Layer 2: OpenCode as a Base Agent (hermit/agent/base/cli.py)
+  concurrency: 4
+  params:                              # Layer 3: the Acting Agent with OfficeQA's task functions
+    prompt: ../utils/prompt.md
+    prepare: ../utils/task.py:prepare  # task.md and the corpus under docs/
+    answer: ../utils/task.py:answer    # the last <answer>...</answer>
+    collect: ../utils/task.py:collect  # task.md into the log
+    workspaces: ~/.cache/hermit/officeqa-opencode-actor
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}   # Layer 1: the Go subscription's model
+  opencode:                            # Layer 2: how OpenCode runs
+    web_search: false
+    timeout_s: 3600
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+start_from: ../utils/benchmark/seed_adapter  # SkillOpt's initial OfficeQA skill
+evolver:
+  name: opencode                       # the built-in OpenCode AgentEvolver
+  base: opencode
+  resume: false                        # a fresh session every step
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}
+  opencode: {web_search: false}
+  params:
+    tools: [check_spec]
+environment:                         # the acting agent: OpenCode in a container of its own
+  image: "hermit-opencode:2.2.6"
+  container: {"network": "oq-sandbox", "proxy": "http://oq-egress-opencode:3128"}
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-smoke
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-smoke
+  epochs: 1
+  budget: {usd: null, hours: 2}      # a subscription has no per-token cost: the time bounds the run
+  call_timeout_min: 90
+eval:
+  repeats: 1

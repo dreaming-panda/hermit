@@ -85,16 +85,21 @@ def warnings_for(config: Config, val_given: bool) -> list[str]:
     # In the task sandbox the session's commands share its network; on the host nothing holds them.
     contained = bool(d["environment"].get("image")) and d["sandbox"]["enabled"]
     reason = host_pipeline(config)                       # why the pipeline is not in the task sandbox; None: it is
-    if acting.get("login") == "claude" and reason is None and d["environment"].get("network") == "public":
-        out.append("the acting agent runs on login: claude with an open network (environment.network: public): a "
-                   "command it runs (an adapter's hook, say) can read the token from its parent process and send it "
-                   "out. Leave environment.network at no-network (api.anthropic.com is allowed by itself), or give "
-                   "each session a container (environment.image).")
-    if acting.get("login") == "claude" and reason and not contained:
-        out.append(f"the acting agent runs on login: claude on the host ({reason}): its sessions run unconfined, with "
-                   "the token in their CLI's environment and the machine's files (the test answers among them) in "
-                   "reach. With the sandbox on, run it in the task sandbox, or give each session a container "
-                   "(environment.image).")
+    # A login's credential (Claude Code's token, an OpenCode account's key: OpenCode has no sandbox of its own for its
+    # commands) is within a session's commands' reach: the run's boundary is what keeps it in.
+    login = acting.get("login")
+    exposed = {"claude": ("the token", "from its parent process", "api.anthropic.com", "their CLI's environment"),
+               "opencode": ("the account's key", "from its own environment", "opencode.ai", "their environment")}.get(
+        subscription.LOGINS.get(login))
+    if exposed and reason is None and d["environment"].get("network") == "public":
+        out.append(f"the acting agent runs on login: {login} with an open network (environment.network: public): a "
+                   f"command it runs (an adapter's hook, say) can read {exposed[0]} {exposed[1]} and send it out. "
+                   f"Leave environment.network at no-network ({exposed[2]} is allowed by itself), or give each "
+                   "session a container (environment.image).")
+    if exposed and reason and not contained:
+        out.append(f"the acting agent runs on login: {login} on the host ({reason}): its sessions run unconfined, with "
+                   f"{exposed[0]} in {exposed[3]} and the machine's files (the test answers among them) in reach. With "
+                   "the sandbox on, run it in the task sandbox, or give each session a container (environment.image).")
     # A CLI agent with no sign-in copies the user's own where the pipeline runs on the host or in a container; the task
     # sandbox refuses it (validate).
     on_claude = _cli_kind(d["agent"]["name"], acting) == "claude" and bool(reason)

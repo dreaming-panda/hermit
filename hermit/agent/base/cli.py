@@ -6,20 +6,23 @@ tools and the call's `tools` (served over MCP by the framework's tool server), a
 The CLI's event stream is kept unchanged (`Result.log`) and read into the trajectory and the usage.
 
 `CliAgent` runs every CLI the same way (isolation, home, sign-in, tool server, process, the stream's safety); what
-differs per CLI is its subclass's hooks: its command, its home (`home_env`, `prepare_home`, `user_home`), how its
-stream is read (`served`, `notices`, `last_message`, `parse`, `steps`, `adjust_usage`), its web search, its system
-instructions and its isolations. `CLIS` names every CLI; a new one is a subclass there, its stream's reader in
-hermit.agent.base.trajectory, and its model binding in hermit.agent.model.backends.
+differs per CLI is its subclass's hooks: its command, its home (`home_env`, `prepare_home`, `user_home`), its
+environment (`session_env`, `dropped_env`, `by_fd`, `secret_names`), how its stream is read (`served`, `notices`,
+`last_message`, `parse`, `steps`, `adjust_usage`), its web search, its system instructions, its isolations and, in a
+remote environment, where its installer leaves it (`remote_dirs`, `remote_by_path`). `CLIS` names every CLI; a new one
+is a subclass there, its stream's reader in hermit.agent.base.trajectory, and its model binding in
+hermit.agent.model.backends.
 
 Settings (given once; `configured(...)` for a call's own):
   model             the CLI's model (absent: its default); with `binding`, the provider settings are in `args`/`env`
   binding           the resolved `<backend>/<model>` reference (hermit.agent.model.backends), for the key and price
   login             chatgpt: Codex with the user's ChatGPT sign-in (hermit.agent.base.login), from the copy kept
                     under `login_root` (default: the shared one); claude: Claude Code on the user's subscription, with
-                    the token in CLAUDE_CODE_OAUTH_TOKEN and nothing else that could pay (see CLAUDE_BILLING). Sessions
-                    on a login wait for its plan
+                    the token in CLAUDE_CODE_OAUTH_TOKEN and nothing else that could pay (see CLAUDE_BILLING);
+                    opencode-go, opencode-zen: OpenCode on the user's account (its Go subscription, its Zen balance),
+                    the key in OPENCODE_API_KEY. Sessions on a login wait for its plan
   plan_dir          the plan's directory the sessions on a login share (default: the machine's one per login,
-                    login.PLAN or login.CLAUDE_PLAN)
+                    login.PLAN, login.CLAUDE_PLAN or login.OPENCODE_PLAN)
   plan_max_wait_s   how long a session on a login waits for the plan before it is unavailable (default 12 h;
                     None: no limit)
   deadline          a time (time.time()) past which no session starts and none runs on: the plan's waits and a
@@ -78,9 +81,13 @@ Settings (given once; `configured(...)` for a call's own):
   mini-swe-agent only: model_class, config, step_limit (MiniSweAgent; hermit.agent.base.mini_swe_agent). It takes no
   roles, no session and no login, has no web search and runs under isolation none or sandbox.
   OpenCode only: provider (its config's provider for the bound model, from the binding: Binding.opencode_provider;
-  required: OpenCode runs a model reference and takes no login), append_system_prompt (an instructions file in the
+  required without a login), append_system_prompt (an instructions file in the
   home), effort (the model's reasoningEffort), skills (the only skills the session may load: the deployment's; none
-  by default). OpenCode takes no roles, has no web search and runs under isolation none or sandbox.
+  by default), login (opencode-go or opencode-zen: OpenCode's own provider of the account, the model named as OpenCode
+  names it, its key OPENCODE_API_KEY), text_only (every tool and skill denied), allowed_tools (OpenCode's own tools by
+  name, OPENCODE_TOOLS; the call's tools stay). OpenCode takes no roles and has no web search; it runs under every
+  isolation, in a container of its own (docker/opencode/) and a task's Harbor environment too (Harbor's opencode-v2
+  agent installs it, or a mounted `bin`).
   DeepSeek Harness (dsh) only: provider (its pi-ai route for a bound model, from the binding: Binding.dsh_provider),
   image_input (as Pi's), effort (the default model's reasoningEffort; YAML's bare `off`, a boolean, is `off`: dsh
   then asks a bound model for no reasoning level, which leaves its server's default, and turns thinking off on its
@@ -158,7 +165,8 @@ from hermit.agent.model.backends import CLAUDE_ENV
 ISOLATIONS = ("none", "sandbox", "container", "remote")
 REMOTE_HOME = "/installed-agent/hermit-home"       # a session's home in a remote environment (a task's Harbor one)
 # The installed agent of Harbor's that installs each CLI in a remote environment that installs CLIs (its `install`)
-REMOTE_INSTALL = {"codex": "codex", "claude": "claude-code"}
+# OpenCode 2.x is Harbor's `opencode-v2` installed agent (Harbor 0.28 or later; its `opencode` agent installs 1.x)
+REMOTE_INSTALL = {"codex": "codex", "claude": "claude-code", "opencode": "opencode-v2"}
 # Where those installs put the CLI, put on PATH first in a remote session as the Harbor runner's launch did: nvm's
 # (Harbor's Codex on a glibc image, loaded with the user's own HOME) and ~/.local/bin (Harbor's Claude Code)
 REMOTE_PATH = ('export NVM_DIR="$HOME/.nvm"; if [ -s "$NVM_DIR/nvm.sh" ]; then . "$NVM_DIR/nvm.sh" >/dev/null 2>&1; '
@@ -303,13 +311,16 @@ def _files(root: Path) -> list[Path]:
     return [Path(directory) / name for directory, _, names in os.walk(root) for name in names]
 
 
-def _scrub_token(paths) -> None:
-    """The login's token, wherever it is printed in `paths` (regular files, not followed through a link), replaced by
-    its name."""
-    token = os.environ.get(codex_login.TOKEN_ENV, "")
+def _scrub_token(paths, variable: str) -> None:
+    """A login's credential, the value of `variable` (login.CREDENTIAL_ENV: Claude Code's token, an OpenCode account's
+    key), wherever it is printed in `paths` (regular files, not followed through a link), replaced by its name, cut or
+    padded to the credential's length: a file whose layout counts bytes (a CLI's SQLite database, OpenCode's) stays
+    whole."""
+    token = os.environ.get(variable, "")
     if len(token) < 20:
         return
-    secret, name = token.encode(), f"<{codex_login.TOKEN_ENV}>".encode()
+    secret = token.encode()
+    name = (f"<{variable}>".encode() + b"*" * len(secret))[:len(secret)]
     for path in paths:
         try:
             fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -719,6 +730,10 @@ class CliAgent(BaseAgent):
         that names its descriptor}): container.run moves them out of every environment there."""
         return {}
 
+    def secret_names(self) -> tuple[str, ...]:
+        """Variables of session_env that hold a credential: scrubbed by name from a remote session's records."""
+        return ()
+
     def prompt_text(self, prompt: str) -> str:
         """The prompt as the CLI is to read it."""
         return prompt
@@ -794,7 +809,8 @@ class CliAgent(BaseAgent):
                                  roles=roles)
         if codex_login.LOGINS.get(login) != self.backend:
             raise Unsupported(f"{self.name} does not sign in with login: {login}")
-        if login == "claude" and not os.environ.get(codex_login.TOKEN_ENV):
+        credential = codex_login.CREDENTIAL_ENV.get(login)              # a login whose credential the user exports
+        if credential and not os.environ.get(credential):
             return self._not_run("login", None)
         plan, cancel = codex_login.plan_dir(s.get("plan_dir"), login), s.get("cancel")
         if getattr(env, "plan_admitted", False):
@@ -888,7 +904,8 @@ class CliAgent(BaseAgent):
         past `plan_max_wait_s` (a provider that could not serve, for the caller to retry or report; no answer), or
         there is no sign-in for it."""
         tail = {"cancelled": "", "deadline": "hermit: the caller's deadline passed before the session started",
-                "login": codex_login.NO_TOKEN}.get(why, f"hermit: the plan held the session back for {max_s} s")
+                "login": codex_login.no_credential(self.settings.get("login"))}.get(
+                    why, f"hermit: the plan held the session back for {max_s} s")
         return Result(reply="", exit_code=-1, extra={"served": False, "unavailable": why in ("timeout", "deadline"),
                                                      "refused": False, "started": False, "failed": why == "login",
                                                      "login_failed": why == "login", "rejected": False,
@@ -963,9 +980,9 @@ class CliAgent(BaseAgent):
             own.update(self.session_env())
             if server is not None and s.get("tools_env"):
                 own[s["tools_env"]] = server.url                  # the tools' JSON entrance, for the session's shell
-            if server is not None and conf is not None and self.backend == "claude":
-                # the tools' server on the network's gateway is reached directly: Claude Code sends even a plain-HTTP
-                # request through HTTPS_PROXY, the egress proxy, which refuses it
+            if server is not None and conf is not None and self.backend in ("claude", "opencode"):
+                # the tools' server on the network's gateway is reached directly: Claude Code (and OpenCode's runtime,
+                # likewise) sends even a plain-HTTP request through HTTPS_PROXY, the egress proxy, which refuses it
                 from urllib.parse import urlparse
                 gateway = urlparse(server.url).hostname
                 own.setdefault("NO_PROXY", gateway)
@@ -1047,14 +1064,15 @@ class CliAgent(BaseAgent):
                 for place in {*map(str, getattr(sandbox, "writable", ())), *map(str, s.get("writable") or ()),
                               *(str(b.source) for b in getattr(sandbox, "binds", ()) if b.writable)}:
                     drop_unsafe(place)
-            if s.get("login") == "claude":
+            secret = codex_login.CREDENTIAL_ENV.get(s.get("login"))
+            if secret:
                 # Outside a container a command of the session can read the login's token from a parent's environment
                 # and print it (in one, nothing the session runs reaches it: CLAUDE_SANDBOX, by_fd, docker/claude/):
                 # what the session leaves (its stream, its stderr, whatever its CLI kept in a kept home: transcripts,
                 # tool results) never carries it, however the session ended.
                 _scrub_token([*([stream] if _identity(stream) == wrote else []),
                               *([Path(s["stderr_log"])] if s.get("stderr_log") else []),
-                              *([] if fresh else _files(Path(home)))])
+                              *([] if fresh else _files(Path(home)))], secret)
             if s.get("login") == "chatgpt":
                 codex_login.keep_refreshed(Path(s.get("login_root") or codex_login.ROOT), home)
                 codex_login.note_usage(codex_login.plan_dir(s.get("plan_dir")), home)
@@ -1090,6 +1108,19 @@ class CliAgent(BaseAgent):
             return env.exec(["test", "-f", str(path)], timeout=60).code == 0
         return Path(path).is_file()
 
+    # Places a remote environment's installer may leave the CLI, besides REMOTE_PATH's (absolute or under $HOME, the
+    # environment's own home), and whether the session runs it by its path there (a CLI whose home_env moves HOME,
+    # which would hide those places from the session's own PATH)
+    remote_dirs: tuple[str, ...] = ()
+    remote_by_path = False
+
+    def _remote_found(self, environment: Environment) -> str:
+        """The CLI's path there, on REMOTE_PATH's PATH and the installer's own places ('' when there is none)."""
+        extra = "".join(f'export PATH="{d}:$PATH"; ' for d in self.remote_dirs)
+        found = environment.exec(["bash", "-c", REMOTE_PATH + extra + f"command -v {self.program}"], timeout=60)
+        lines = found.output.strip().splitlines() if found.code == 0 else []
+        return lines[-1].strip() if lines and lines[-1].strip().startswith("/") else ""
+
     def _remote_program(self, environment: Environment) -> None:
         """The CLI in a remote environment: `bin` as it is, else the program found there (on REMOTE_PATH's PATH; with
         `version` set, the installer is asked anyway: Harbor's keeps a CLI already at that version), else installed by
@@ -1102,14 +1133,21 @@ class CliAgent(BaseAgent):
             # the environment's setup found the mounted binary unusable there and installed the CLI instead
             s = self.settings = {**s, "bin": None}
         if not s.get("version"):
-            found = environment.exec(["bash", "-c", REMOTE_PATH + f"command -v {self.program}"], timeout=60)
-            if found.code == 0 and found.output.strip():
+            found = self._remote_found(environment)
+            if found:
+                if self.remote_by_path:
+                    self.settings = {**s, "bin": found}
                 return
         installer = REMOTE_INSTALL.get(self.backend)
         if installer is None or not hasattr(environment, "install"):
             raise Unsupported(f"{self.label} is not in the environment and the environment installs none: give its "
                               "path there as `bin`")
         environment.install(installer, s.get("version"))
+        if self.remote_by_path:
+            found = self._remote_found(environment)
+            if not found:
+                raise Unsupported(f"{self.label} was installed in the environment but is not found there")
+            self.settings = {**self.settings, "bin": found}
 
     def _remote_session(self, prompt, *, environment: Environment, tools: Sequence[Tool] = (), session: Any = None,
                         roles: Sequence[dict] = ()) -> Result:
@@ -1227,7 +1265,7 @@ class CliAgent(BaseAgent):
                 accepts = inspect.signature(environment.exec).parameters
                 kept = {"stream": stream.name} if "stream" in accepts else {}
                 if "secret_env" in accepts:              # the credentials the session is given: scrubbed by name
-                    kept["secret_env"] = [n for n in (key_env, *by_fd) if n]
+                    kept["secret_env"] = [n for n in (key_env, *by_fd, *self.secret_names()) if n]
                 done = environment.exec(command, cwd=str(workspace), env=env, timeout=timeout,
                                         stdin=prompt if self.on_stdin() else None,
                                         **({"by_fd": by_fd} if by_fd else {}), **kept)
@@ -2041,9 +2079,18 @@ class MiniSweAgent(CliAgent):
 
 
 OPENCODE_PROVIDER = "hermit"      # the config provider a bound model is given under
+# The variable a session on an OpenCode login reads its account's key from (the user's OPENCODE_API_KEY, passed under a
+# name of hermit's own: the caller's OPENCODE_* variables never reach a session, OpenCode.dropped_env)
+OPENCODE_SESSION_KEY = "HERMIT_OPENCODE_KEY"
 # Tools a session is not offered: questions for a person (no one answers), its own sub-agents (OpenCode takes no
 # roles), code mode (the call's tools are offered directly) and what reaches the network past the run's sandbox.
+# With code mode off, OpenCode 2.2.6 still offers opencode_worktree_remove: it asks for the `edit` permission, and no
+# key of its own (its name, bare or full, or a wildcard) takes it away; it removes Git worktrees, within what the
+# session may write anyway (test_with_the_opencode_cli_the_permissions_decide_what_the_model_is_offered keeps watch).
 OPENCODE_DENIED = ("question", "subagent", "execute", "webfetch", "websearch", "opencode_*")
+# OpenCode 2.2.6's own tools, by the names `allowed_tools` takes (its `skill` tool is offered whatever the permissions:
+# no skill is allowed unless the `skills` setting names it)
+OPENCODE_TOOLS = ("read", "glob", "grep", "shell", "edit", "write")
 OPENCODE_AGENT = "build"           # the agent a session runs: OpenCode's default, named so no config picks another
 # No update or catalog requests, no Claude Code files (~/.claude, .claude/ and their skills). (2.2 reads no variable
 # that keeps .agents/skills folders out: the skills a session may load are its permissions', `_held`.)
@@ -2064,7 +2111,9 @@ def _part(event: dict) -> dict:
 class OpenCode(CliAgent):
     """OpenCode (`opencode run --format json`, 2.2). Its home is its HOME and XDG folders (config, data with its
     sessions, cache, state), with no update, catalog or download requests. A bound model is the config's provider
-    `hermit`, its key read by OpenCode from the backend's variable; it runs a model reference only (no login). What
+    `hermit`, its key read by OpenCode from the backend's variable. On a login (`opencode-go`, `opencode-zen`: the
+    user's OpenCode account) the model is OpenCode's own provider of that name, its key the account's
+    (OPENCODE_API_KEY, given to the session as OPENCODE_SESSION_KEY), its model named as OpenCode names it. What
     the session must hold is the inline config (OPENCODE_CONFIG_CONTENT), which outranks a workspace's opencode.json:
     the provider, the permissions, no sharing or snapshots. The call's tools are an MCP server in the home's config
     (OPENCODE_CONFIG), offered directly rather than through code mode. Whether the session failed, and whether its
@@ -2074,6 +2123,15 @@ class OpenCode(CliAgent):
     home_var, user_folder = "XDG_DATA_HOME", ".local/share"
     home_files = ("auth.json",)        # its sign-in (under XDG_DATA_HOME/opencode), never copied: _sign_in
     turn_done = "step_finish"
+    isolations = ISOLATIONS            # in a container of its own (docker/opencode/) and a task's Harbor environment
+    remote_dirs = ("$HOME/.harbor/agents/opencode-v2/node_modules/.bin",)    # Harbor's opencode-v2 installs it here
+    remote_by_path = True              # home_env moves HOME, and with it nvm's and that place
+    # A task's mounts bound at their targets, and the login's plan covered (_bound): OpenCode has no sandbox of its
+    # own to keep its commands off the plan every session on the machine obeys, and its glob and grep run ripgrep
+    binds_mounts = True
+
+    def secret_names(self):
+        return (OPENCODE_SESSION_KEY,) if self.settings.get("login") in codex_login.OPENCODE_PROVIDERS else ()
 
     def home_env(self, home):
         """Every variable OpenCode reads goes here, so that it passes the sandbox's filter: its HOME and XDG folders,
@@ -2082,6 +2140,13 @@ class OpenCode(CliAgent):
                 "XDG_CACHE_HOME": str(home / "cache"), "XDG_STATE_HOME": str(home / "state"),
                 "OPENCODE_CONFIG": str(home / "opencode.json"),
                 "OPENCODE_CONFIG_CONTENT": json.dumps(self._held(home), ensure_ascii=False), **OPENCODE_ENV}
+
+    def session_env(self):
+        """On a login, the account's key, by a name of the session's own (the inline config reads it)."""
+        login = self.settings.get("login")
+        if login in codex_login.OPENCODE_PROVIDERS and os.environ.get(codex_login.OPENCODE_KEY_ENV):
+            return {OPENCODE_SESSION_KEY: os.environ[codex_login.OPENCODE_KEY_ENV]}
+        return {}
 
     def dropped_env(self):
         """The caller's own OpenCode settings (another config, database, permission set or search): the session has
@@ -2094,14 +2159,29 @@ class OpenCode(CliAgent):
         return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / cls.user_folder) / "opencode"
 
     def _sign_in(self, home):
-        """None: OpenCode runs a model reference, its key read from the backend's variable."""
+        """None: OpenCode runs a model reference, its key read from the backend's variable, or a model of the
+        account's provider on a login, its key the session's own variable (session_env); no file is copied."""
         s = self.settings
-        if s.get("login"):
-            raise Unsupported("opencode takes no login: its model is a <backend>/<model> reference")
+        login = s.get("login")
+        if login:
+            if login not in codex_login.OPENCODE_PROVIDERS:
+                raise Unsupported(f"opencode does not sign in with login: {login} (it takes "
+                                  f"{' or '.join(codex_login.OPENCODE_PROVIDERS)})")
+            if s.get("provider") or s.get("binding"):
+                raise Unsupported(f"login: {login} is your OpenCode account, and a <backend>/<model> reference pays "
+                                  "with that backend's key: give the model by name")
+            if not s.get("model"):
+                raise Unsupported(f"login: {login} runs the model it is given by name (OpenCode's, such as "
+                                  "deepseek-v4.1-flash)")
+            return []
         if not s.get("provider") or not s.get("model"):
-            raise Unsupported("opencode runs a <backend>/<model> reference (agent.model or evolver.model): it signs "
-                              "in no other way")
+            raise Unsupported("opencode runs a <backend>/<model> reference (agent.model or evolver.model) or a "
+                              "model on login: opencode-go or opencode-zen")
         return []
+
+    def _provider_id(self) -> str:
+        """The config provider the session runs: the account's on a login, else `hermit` (the bound model)."""
+        return codex_login.OPENCODE_PROVIDERS.get(self.settings.get("login"), OPENCODE_PROVIDER)
 
     def _held(self, home: Path) -> dict:
         """The inline config: the bound model (its reasoning effort), no other provider, the permissions, no update
@@ -2112,18 +2192,32 @@ class OpenCode(CliAgent):
         folder's .agents/skills offers."""
         s = self.settings
         provider = json.loads(json.dumps(s.get("provider") or {}))
+        if s.get("login") in codex_login.OPENCODE_PROVIDERS:          # OpenCode's own provider, the account's key
+            provider = {"options": {"apiKey": f"{{env:{OPENCODE_SESSION_KEY}}}"},
+                        "models": {str(s.get("model") or ""): {}}}
         if s.get("effort") and s["effort"] != "off":
             for entry in (provider.get("models") or {}).values():
                 if isinstance(entry, dict):
                     options = entry.setdefault("options", {})
                     options.pop("reasoning_effort", None)              # the effort setting outranks extra_body's
                     options["reasoningEffort"] = s["effort"]
-        ref = f"{OPENCODE_PROVIDER}/{s.get('model') or ''}"
-        permission = {"*": "allow", "external_directory": "allow", "doom_loop": "allow",
-                      **{tool: "deny" for tool in OPENCODE_DENIED},
-                      "skill": {"*": "deny", **{str(name): "allow" for name in s.get("skills") or ()}}}
-        return {"provider": {OPENCODE_PROVIDER: provider}, "model": ref, "small_model": ref,
-                "enabled_providers": [OPENCODE_PROVIDER], "autoupdate": False, "share": "disabled", "snapshot": False,
+        pid = self._provider_id()
+        ref = f"{pid}/{s.get('model') or ''}"
+        skills = {"*": "deny", **{str(name): "allow" for name in s.get("skills") or ()}}
+        names = s.get("allowed_tools")
+        unknown = sorted(set(map(str, names or ())) - set(OPENCODE_TOOLS))
+        if unknown:                               # a name OpenCode does not know would deny that tool without a word
+            raise Unsupported(f"opencode's allowed_tools are its own tools ({', '.join(OPENCODE_TOOLS)}), not {unknown}")
+        if s.get("text_only"):                    # a session that can only reply: no tool, no skill
+            permission = {"*": "deny", "skill": "deny"}
+        else:
+            permission = {"*": "allow" if names is None else "deny", "external_directory": "allow",
+                          "doom_loop": "allow",
+                          **({} if names is None else {**{str(n): "allow" for n in names},
+                                                      f"{s.get('tools_name') or 'hermit_tools'}_*": "allow"}),
+                          **{tool: "deny" for tool in OPENCODE_DENIED}, "skill": skills}
+        return {"provider": {pid: provider}, "model": ref, "small_model": ref,
+                "enabled_providers": [pid], "autoupdate": False, "share": "disabled", "snapshot": False,
                 "default_agent": OPENCODE_AGENT, "permission": permission,
                 "agent": {OPENCODE_AGENT: {"permission": permission}},
                 **({"instructions": [str(home / "system.md")]} if s.get("append_system_prompt") else {})}
@@ -2168,6 +2262,10 @@ class OpenCode(CliAgent):
         return not any(e.get("type") == "error" for e in objects) and \
             cls._finish(objects) not in (None, *OPENCODE_UNFINISHED)
 
+    def _ran_a_tool(self, raw) -> bool:
+        """A text-only session that ran a tool anyway (its permissions held none): not an answer."""
+        return bool(self.settings.get("text_only")) and any(e.get("type") == "tool_use" for e in _objects(raw)[0])
+
     @classmethod
     def errors(cls, event):
         """The error a session ended with (its retries are `retry` events)."""
@@ -2181,6 +2279,8 @@ class OpenCode(CliAgent):
         provider.timeout: a provider that could not serve) and the HTTP status, never its wording."""
         objects = _objects(raw)[0]
         notes, done = self.notices(raw), self.served(raw)
+        if done and self._ran_a_tool(raw):
+            done, notes = False, "a text-only session ran a tool"
         error = next((e["error"] for e in reversed(objects)
                       if e.get("type") == "error" and isinstance(e.get("error"), dict)), {})
         kind, status = str(error.get("type") or ""), error.get("status")
@@ -2244,7 +2344,7 @@ class OpenCode(CliAgent):
         s = self.settings
         resume = str(session) if session and re.fullmatch(r"ses_[A-Za-z0-9]+", str(session)) else None
         return [str(s.get("bin") or self.program), "run", "--standalone", "--format", "json",
-                "-m", f"{OPENCODE_PROVIDER}/{s.get('model') or ''}", "--title", "hermit", "--thinking",
+                "-m", f"{self._provider_id()}/{s.get('model') or ''}", "--title", "hermit", "--thinking",
                 *self.web_search_args(bool(s.get("web_search"))),
                 *(["--session", resume] if resume else []), *(s.get("args") or [])]
 

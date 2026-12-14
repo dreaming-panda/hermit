@@ -391,6 +391,28 @@ def test_program_paths_never_bind_the_home(tmp_path, monkeypatch):
     assert tool in paths and home not in paths
 
 
+def test_a_self_contained_program_in_local_bin_is_shown_as_itself_not_with_its_neighbours(tmp_path, monkeypatch):
+    """~/.local is many programs' prefix: OpenCode's release binary in ~/.local/bin (one self-contained native file)
+    is shown as its file alone, never with ~/.local/share (OpenCode's sessions and sign-ins); any other program there,
+    native or a script, keeps its prefix (a Python built for ~/.local needs its lib/, a pip --user entry point too)."""
+    from hermit.sandbox import program_paths
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    (home / ".local" / "share" / "opencode").mkdir(parents=True)
+    opencode, native, script = bin_dir / "opencode", bin_dir / "python3.12", bin_dir / "script-tool"
+    for f in (opencode, native):
+        f.write_bytes(b"\x7fELF\x02\x01\x01" + b"\0" * 64)
+    script.write_text("#!/bin/sh\necho hi\n")
+    for f in (opencode, native, script):
+        f.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    assert program_paths("opencode") == [opencode]
+    assert home / ".local" in program_paths("python3.12")
+    assert home / ".local" in program_paths("script-tool")
+
+
 def named(args):
     return [(args[i], args[i + 1], args[i + 2]) for i, a in enumerate(args[:-2]) if a in ("--bind", "--ro-bind")
             and args[i + 2].startswith("/w")]
