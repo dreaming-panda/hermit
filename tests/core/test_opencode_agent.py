@@ -780,3 +780,40 @@ def test_an_environment_pattern_that_would_take_the_accounts_key_into_the_sandbo
     for key in ("environment.env", "sandbox.evolver.env"):
         with pytest.raises(ValueError, match="matches OPENCODE_API_KEY"):
             Config.load(path, [f"{key}=[{json.dumps(name)}]"])
+
+
+@pytest.mark.parametrize("mode,starts,code", [("stall_once", 2, 0), ("stall", 3, 1), ("ok", 1, 0), ("fail", 1, 3)])
+def test_in_a_remote_environment_a_start_that_prints_nothing_is_stopped_and_started_again(tmp_path, mode, starts, code):
+    """OpenCode's first start in a task's Harbor environment can stall, printing nothing (its client waits on the
+    server it spawned): the remote launch keeps the prompt, stops a start that printed nothing within its grace, its
+    process group with it, and starts again; after OPENCODE_STARTS silent starts an error event (provider.transport,
+    an outage) says so. A start that prints keeps its output and its exit code."""
+    import subprocess
+    from hermit.agent.base.cli import OPENCODE_STARTS
+    fake = tmp_path / "fake.sh"
+    fake.write_text("""#!/bin/bash
+c=$(( $(cat "$T_COUNT" 2>/dev/null || echo 0) + 1 )); echo $c > "$T_COUNT"
+case "$FAKE_MODE" in
+  stall) sleep 300 & wait ;;
+  stall_once) if [ $c -eq 1 ]; then sleep 300 & wait; fi; p=$(cat); echo "{\\"type\\":\\"text\\",\\"got\\":\\"$p\\"}" ;;
+  ok) p=$(cat); echo "{\\"type\\":\\"text\\",\\"got\\":\\"$p\\"}" ;;
+  fail) cat >/dev/null; echo '{"type":"text"}'; exit 3 ;;
+esac
+""")
+    fake.chmod(0o755)
+    script = make("opencode", {"login": "opencode-go", "model": "m", "web_search": False,
+                               "start_grace_s": 1}).remote_launch()
+    home = tmp_path / "home"
+    home.mkdir()
+    run = subprocess.run(["bash", "-c", script, "bash", str(fake)], input="the prompt", capture_output=True, text=True,
+                         timeout=60, env={**os.environ, "HOME": str(home), "T_COUNT": str(tmp_path / "count"),
+                                          "FAKE_MODE": mode})
+    assert run.returncode == code and int((tmp_path / "count").read_text()) == starts
+    events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+    if mode == "stall":
+        assert starts == OPENCODE_STARTS and events[-1]["error"]["type"] == "provider.transport"
+    else:
+        assert events and "error" not in events[-1]
+    if mode in ("stall_once", "ok"):
+        assert events[-1]["got"] == "the prompt"          # the kept prompt reaches the start that runs
+    assert make("codex", {"web_search": False}).remote_launch() == 'exec "$@"'   # the other CLIs start as they did

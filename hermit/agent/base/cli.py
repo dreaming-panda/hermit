@@ -1114,6 +1114,11 @@ class CliAgent(BaseAgent):
     remote_dirs: tuple[str, ...] = ()
     remote_by_path = False
 
+    def remote_launch(self) -> str:
+        """The shell that starts the CLI in a remote environment, after REMOTE_PATH; the command is "$@", its prompt
+        the shell's stdin."""
+        return 'exec "$@"'
+
     def _remote_found(self, environment: Environment) -> str:
         """The CLI's path there, on REMOTE_PATH's PATH and the installer's own places ('' when there is none)."""
         extra = "".join(f'export PATH="{d}:$PATH"; ' for d in self.remote_dirs)
@@ -1252,7 +1257,7 @@ class CliAgent(BaseAgent):
                     raise ValueError(f"by_fd names variables the session does not pass: {sorted(missing)}")
                 # the installs' places on PATH (nvm's, ~/.local/bin); each by_fd secret the environment moves into a
                 # pipe before anything that outlives the move starts (its exec's by_fd)
-                command = ["bash", "-c", REMOTE_PATH + 'exec "$@"', "bash", *command]
+                command = ["bash", "-c", REMOTE_PATH + self.remote_launch(), "bash", *command]
                 environment.exec(["rm", "-rf", str(remote_home)], cwd="/", timeout=120)
                 register = getattr(environment, "secret", None)   # removed at the phase's end, whatever ends it
                 if register is not None and copied:
@@ -2082,6 +2087,9 @@ OPENCODE_PROVIDER = "hermit"      # the config provider a bound model is given u
 # The variable a session on an OpenCode login reads its account's key from (the user's OPENCODE_API_KEY, passed under a
 # name of hermit's own: the caller's OPENCODE_* variables never reach a session, OpenCode.dropped_env)
 OPENCODE_SESSION_KEY = "HERMIT_OPENCODE_KEY"
+# A remote session's start watchdog (OpenCode.remote_launch): how long a start may print nothing, and how many starts
+OPENCODE_START_GRACE_S = 180
+OPENCODE_STARTS = 3
 # Tools a session is not offered: questions for a person (no one answers), its own sub-agents (OpenCode takes no
 # roles), code mode (the call's tools are offered directly) and what reaches the network past the run's sandbox.
 # With code mode off, OpenCode 2.2.6 still offers opencode_worktree_remove: it asks for the `edit` permission, and no
@@ -2132,6 +2140,30 @@ class OpenCode(CliAgent):
 
     def secret_names(self):
         return (OPENCODE_SESSION_KEY,) if self.settings.get("login") in codex_login.OPENCODE_PROVIDERS else ()
+
+    def remote_launch(self):
+        """In a task's Harbor environment OpenCode 2.2.6's first start can stall: its client waits on the server it
+        spawned, which holds its new database and never answers, and the session prints nothing until the agent's
+        time is spent (AlgoTune's trials, 2026-12-15; a later start in the same container runs). So the prompt is
+        kept, OpenCode is started in a session of its own, and one that printed nothing in `start_grace_s` (default
+        OPENCODE_START_GRACE_S) is stopped, its server with it, and started again, up to OPENCODE_STARTS times; then
+        an error event says so (provider.transport: an outage, which the run runs again)."""
+        grace = int(self.settings.get("start_grace_s") or OPENCODE_START_GRACE_S)
+        stalled = json.dumps({"type": "error", "error": {
+            "type": "provider.transport",
+            "message": f"hermit: OpenCode started {OPENCODE_STARTS} times and printed nothing within {grace} s"}})
+        return (f'prompt="$HOME/.hermit-prompt"; cat > "$prompt"; n=0\n'
+                f'while [ $n -lt {OPENCODE_STARTS} ]; do\n'
+                '  n=$((n+1)); out="$HOME/.hermit-out-$n"; pidf="$HOME/.hermit-pid-$n"; : > "$out"\n'
+                '  { set -o pipefail; ( echo $BASHPID > "$pidf"; if command -v setsid >/dev/null 2>&1; then '
+                'exec setsid "$@" < "$prompt" 2>&1; else exec "$@" < "$prompt" 2>&1; fi ) | tee -a "$out"; } &\n'
+                '  job=$!; t=0\n'
+                f'  while [ ! -s "$out" ] && kill -0 $job 2>/dev/null && [ $t -lt {grace} ]; do sleep 1; t=$((t+1)); done\n'
+                '  if [ -s "$out" ] || ! kill -0 $job 2>/dev/null; then wait $job; exit $?; fi\n'
+                '  p=$(cat "$pidf"); kill -TERM -- -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 3\n'
+                '  kill -KILL -- -$p 2>/dev/null || kill -KILL $p 2>/dev/null; wait $job 2>/dev/null\n'
+                'done\n'
+                f"printf '%s\\n' {shlex.quote(stalled)}; exit 1\n")
 
     def home_env(self, home):
         """Every variable OpenCode reads goes here, so that it passes the sandbox's filter: its HOME and XDG folders,
