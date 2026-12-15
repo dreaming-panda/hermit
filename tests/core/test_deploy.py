@@ -701,3 +701,21 @@ def test_training_deploys_an_adapter_with_tools_as_hermit_deploy_does_but_for_th
         config = tomllib.loads(train[".codex/config.toml"].decode())
         assert config["mcp_servers"]["file_example"].pop("default_tools_approval_mode") == "approve"
         assert config == tomllib.loads(user[".codex/config.toml"].decode())
+
+
+def test_the_exports_are_rendered_by_the_frameworks_interpreter_whatever_python_the_deployment_names(tmp_path,
+                                                                                                   monkeypatch):
+    """A deployment for a task's Harbor environment names `python3`, its hooks' interpreter there; the context and
+    roles are rendered here, by the framework's own interpreter, never by the first `python3` on PATH (a conda
+    environment's older Python, which cannot import hermit)."""
+    from hermit.hosts.inputs import render_exports
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("python", "python3"):
+        fake = bin_dir / name
+        fake.write_text("#!/bin/sh\necho 'not the framework interpreter' >&2\nexit 3\n")
+        fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin")
+    adapter = Path(__file__).resolve().parents[2] / "docs" / "_examples" / "file_adapter"
+    exports = render_exports(adapter, "python3")
+    assert isinstance(exports, dict)

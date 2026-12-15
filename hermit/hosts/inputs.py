@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import uuid
 
 from hermit.adapter.loader import _plain, inside, is_internal
@@ -23,11 +24,14 @@ CACHES = ("__pycache__",)
 PACKAGE_ROOT = str(FRAMEWORK)
 
 
-def render_exports(adapter, python):
-    """Render the context and the roles in a subprocess with the framework's interpreter. Inside a run (an acting
-    agent's worker sets HA_ADAPTER_SANDBOX), the adapter's modules (the learner's work) are imported in a strict
-    sandbox: the adapter read-only, no network, none of the agent's keys, so they never run with the agent's login."""
-    command = [python, "-m", "hermit.adapter.render_context", "--adapter", str(adapter)]
+def render_exports(adapter, python=None):
+    """Render the context and the roles in a subprocess with the framework's interpreter (sys.executable): `python` is
+    the deployment's, which its hooks run with, and may be another machine's (`python3` in a task's Harbor
+    environment), so it never renders here, where the first `python3` on PATH need not be one that runs hermit. Inside
+    a run (an acting agent's worker sets HA_ADAPTER_SANDBOX), the adapter's modules (the learner's work) are imported
+    in a strict sandbox: the adapter read-only, no network, none of the agent's keys, so they never run with the
+    agent's login."""
+    command = [sys.executable, "-m", "hermit.adapter.render_context", "--adapter", str(adapter)]
     from hermit.adapter.session import confined
     enforce = confined()                     # an acting agent's worker, or its call in the run's process (Harbor's)
     if enforce:
