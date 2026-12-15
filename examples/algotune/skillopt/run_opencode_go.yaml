@@ -1,0 +1,77 @@
+# AlgoTune with SkillOpt, as run_claude.yaml (the SkillOpt paper's protocol: 31 / 15 / 108 tasks, 4 epochs, its gate,
+# slow update and meta skill), with OpenCode 2.2.6 and DeepSeek V4.1 Flash (medium effort) on an OpenCode Go
+# subscription (`login: opencode-go`, the key in OPENCODE_API_KEY) as the acting agent in each task's container (this
+# machine's binary mounted from HERMIT_OPENCODE_BIN) and as the learner (each chat call one text-only OpenCode session).
+#
+#   hermit train --config examples/algotune/skillopt/run_opencode_go.yaml   # again to resume
+#   hermit eval  --config examples/algotune/skillopt/run_opencode_go.yaml --adapter final
+#   hermit eval  --config examples/algotune/skillopt/run_opencode_go.yaml --adapter root
+#
+# After the 4 epochs, `--adapter final` tests the final skill on the 108 test tasks; ../baseline/opencode_go.yaml tests
+# no adapter on them, and `--adapter root` the empty skill.
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/train.txt     # 31 tasks
+  val: ../utils/splits/val.txt         # 15 tasks: the gate
+  test: ../utils/splits/test.txt       # 108 tasks
+  step_size: 40                        # the paper's rollout batch: every training task, one step an epoch
+  shuffle_seed: 42
+task_info: ../utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's own Harbor environment, this machine's binary mounted
+  concurrency: 6
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false, bin: /opt/hermit-opencode/opencode}       # Harbor 0.25 installs no OpenCode 2
+environment:
+  harbor:                            # each task in its own Harbor environment, verified by Harbor's verifier
+    benchmark: ../utils/benchmark.yaml  # the settings every config of this example shares
+    jobs_dir: ~/.cache/hermit/harbor/jobs/algotune-opencode-go  # this config's environments (each task's trial)
+    environment:                       # merged over the benchmark file's (memory, threads, no core files)
+      mounts:
+        - {type: bind, source: $HERMIT_OPENCODE_BIN, target: /opt/hermit-opencode, read_only: true}
+judge:
+  path: ../utils/judge.py              # 1 - 1/speedup (utils/judge.py)
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first (`--adapter root`)
+evolver:
+  name: skillopt
+  params:
+    total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
+    minibatch_size: 8                  # the paper's reflection minibatch
+    merge_batch_size: 8
+    analyst_workers: 16
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    use_gate: true                     # strict: a candidate must beat the current skill on validation
+    gate_metric: soft                  # the mean of 1 - 1/speedup
+    success_score: 0.000001            # a success, for SkillOpt's analysts and slow update: a solver faster
+                                       # than the reference (a score above 0, the verifier's own test)
+    slow_update_samples: 20            # from epoch 2, at its end: the last two epochs' skills on 20 training tasks
+    slow_update_gate: true             # and the slow update passes the validation gate too, as in the paper
+    use_meta_skill: true               # from epoch 2 too: guidance for the learner only, never deployed, not gated
+    trajectory_view: paper             # the trajectories as the paper's analyst saw them
+    codex_trace_to_optimizer: false    # SkillOpt's Codex trace summary reads its own harness (task.md, SKILL.md,
+                                       # <answer>), not a Harbor task: off for both CLIs
+    promote_final: false               # the paper's code hands back the best skill as it is
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox                   # a bubblewrap sandbox of its own: an empty workspace, opencode.ai only
+  timeout: 3600
+  plan_max_wait_s: null                # a call waits for the plan's window however long it holds
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-skillopt  # one adapter tree per run: runs can train side by side
+  epochs: 4                            # the paper's 4 epochs
+  save_freq: {steps: 1}
+  call_timeout_min: 10080              # a week: a step's reflection and gate, and a wait for the plan's window
+  budget: {usd: null, tokens: null, hours: null}
+eval:
+  repeats: 1

@@ -1,0 +1,37 @@
+# AlgoTune, the baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium
+# effort) and no adapter, on the 108 test tasks of SkillOpt's split, once each, each task's own hour, no web search; its
+# 154 tasks with `data.test=../utils/splits/all.txt`. OpenCode runs on `login: opencode-go` (the account key exported
+# as OPENCODE_API_KEY; docs/guides/opencode-account.md) in each task's container, this machine's binary mounted from
+# HERMIT_OPENCODE_BIN (a folder holding only it; Harbor 0.28's opencode-v2 agent can install it instead).
+#
+#   hermit eval --config examples/algotune/baseline/opencode_go.yaml --adapter none
+#   hermit eval --config examples/algotune/baseline/opencode_go.yaml --adapter none \
+#       data.test=../utils/splits/all.txt trainer.run_name=opencode-go-baseline-all
+#
+# AlgoTune's score is the harmonic mean of the speedups: `python examples/algotune/utils/judge.py <eval dir>`.
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/smoke.txt     # placeholder, as template and evolver are: hermit eval reads it, trains nothing
+  test: ../utils/splits/test.txt       # 108 tasks (SkillOpt's split: 2:1:7, seed 42)
+agent:
+  base: opencode                       # OpenCode in each task's own Harbor environment, this machine's binary mounted
+  concurrency: 6
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false, bin: /opt/hermit-opencode/opencode}       # Harbor 0.25 installs no OpenCode 2
+environment:
+  harbor:                            # each task in its own Harbor environment, verified by Harbor's verifier
+    benchmark: ../utils/benchmark.yaml  # the settings every config of this example shares
+    jobs_dir: ~/.cache/hermit/harbor/jobs/algotune-opencode-go  # this config's environments (each task's trial)
+    environment:                       # merged over the benchmark file's (memory, threads, no core files)
+      mounts:
+        - {type: bind, source: $HERMIT_OPENCODE_BIN, target: /opt/hermit-opencode, read_only: true}
+judge:
+  path: ../utils/judge.py              # 1 - 1/speedup (utils/judge.py)
+template: prompt-only@1.0              # placeholder (see data.train)
+task_info: ../utils/task-info          # what hermit check asks of a training config
+evolver: {name: eval-only}             # placeholder: no Evolver of this name, so hermit train refuses this config
+trainer:
+  run_name: opencode-go-baseline
+  output_dir: runs
+eval:
+  repeats: 1
