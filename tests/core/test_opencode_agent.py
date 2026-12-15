@@ -142,6 +142,7 @@ def test_opencode_runs_in_its_home_with_its_model_held_and_the_tools_offered_dir
     env = call["env"]
     assert env["HOME"] == str(home) and env["XDG_DATA_HOME"] == str(home / "data")
     assert env["OPENCODE_CONFIG"] == str(home / "opencode.json") and env["OPENCODE_DISABLE_AUTOUPDATE"] == "1"
+    assert env["OPENCODE_DISABLE_FILEWATCHER"] == "1"   # a watcher with no inotify instance hangs the server's start
     assert "OPENCODE_CONFIG_DIR" not in env and "OPENCODE_PERMISSION" not in env
     assert "PWD" not in env                     # OpenCode works where PWD names, before where it is started
     held = json.loads(env["OPENCODE_CONFIG_CONTENT"])

@@ -2101,9 +2101,12 @@ OPENCODE_DENIED = ("question", "subagent", "execute", "webfetch", "websearch", "
 OPENCODE_TOOLS = ("read", "glob", "grep", "shell", "edit", "write")
 OPENCODE_AGENT = "build"           # the agent a session runs: OpenCode's default, named so no config picks another
 # No update or catalog requests, no Claude Code files (~/.claude, .claude/ and their skills). (2.2 reads no variable
-# that keeps .agents/skills folders out: the skills a session may load are its permissions', `_held`.)
+# that keeps .agents/skills folders out: the skills a session may load are its permissions', `_held`.) No file
+# watcher: a session reloads nothing, and OpenCode 2.2.6's server hangs at its start, before it answers, when its
+# watcher can get no inotify instance (fs.inotify.max_user_instances, counted per user across the machine: every
+# container's root is one user; AlgoTune's Harbor trials on a shared host, 2026-12-15)
 OPENCODE_ENV = {"OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1",
-                "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
+                "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_FILEWATCHER": "1"}
 # OpenCode's reports (its error event's `type`) of a provider that could not serve, which it retries itself first
 OPENCODE_OUTAGES = ("provider.rate-limit", "provider.internal", "provider.transport", "provider.timeout")
 # ... and of a request that a retry would send to the same refusal (a 402, the account's quota, included)
@@ -2142,10 +2145,10 @@ class OpenCode(CliAgent):
         return (OPENCODE_SESSION_KEY,) if self.settings.get("login") in codex_login.OPENCODE_PROVIDERS else ()
 
     def remote_launch(self):
-        """In a task's Harbor environment OpenCode 2.2.6's first start can stall: its client waits on the server it
-        spawned, which holds its new database and never answers, and the session prints nothing until the agent's
-        time is spent (AlgoTune's trials, 2026-12-15; a later start in the same container runs, and a healthy start
-        prints within seconds). So the prompt is kept, OpenCode is started in a session of its own, and one that
+        """OpenCode 2.2.6's start can stall: its client waits on the server it spawned, which never answers, and the
+        session prints nothing until the agent's time is spent (AlgoTune's Harbor trials, 2026-12-15: the server's
+        file watcher, with no inotify instance left, which OPENCODE_ENV turns off; a healthy start prints within
+        seconds). In case another start stalls: the prompt is kept, OpenCode is started in a session of its own, and one that
         printed nothing in `start_grace_s` (default OPENCODE_START_GRACE_S) is cut from the stream (what it prints as
         it dies, a transport error, would end the session) and stopped with every process under it
         (its server runs in a session of its own, so the tree is read from /proc: a task's image may have no ps) and

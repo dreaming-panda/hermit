@@ -104,11 +104,14 @@ environment:
 With Harbor 0.28 or later, leave the mount and `bin` out and Harbor's `opencode-v2` agent installs OpenCode 2 in the
 task's environment (`agent.opencode.version` pins it).
 
-In a task's Harbor environment, OpenCode 2.2.6's first start can stall: its client waits on the server it spawned, and
-the session prints nothing (seen in AlgoTune's trials). A start that prints nothing within `start_grace_s` (60 s by
-default, `agent.opencode.start_grace_s`; a healthy start prints within seconds) is stopped, its server with it, and
-started again in the same environment, up to 5 times; then the session ends as an outage (`provider.transport`), which
-the run runs again.
+OpenCode 2.2.6's server hangs at its start, and the session prints nothing, when its file watcher gets no inotify
+instance. The limit (`fs.inotify.max_user_instances`, often 128) is counted per user across the whole machine, and
+every container's root is the same user, so on a shared host other containers can use them all up (AlgoTune's Harbor
+trials). Hermit turns the watcher off (`OPENCODE_DISABLE_FILEWATCHER=1`); a session reloads nothing. In a task's
+Harbor environment a watchdog stays as well: a start that prints nothing within `start_grace_s` (60 s by default,
+`agent.opencode.start_grace_s`; a healthy start prints within seconds) is stopped, its server with it, and started
+again in the same environment, up to 5 times; then the session ends as an outage (`provider.transport`), which the run
+runs again.
 
 ## Execution boundaries
 
