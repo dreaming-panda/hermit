@@ -105,9 +105,10 @@ With Harbor 0.28 or later, leave the mount and `bin` out and Harbor's `opencode-
 task's environment (`agent.opencode.version` pins it).
 
 In a task's Harbor environment, OpenCode 2.2.6's first start can stall: its client waits on the server it spawned, and
-the session prints nothing (seen in AlgoTune's trials). A start that prints nothing within `start_grace_s` (180 s by
-default, `agent.opencode.start_grace_s`) is stopped, its server with it, and started again in the same environment, up
-to 3 times; then the session ends as an outage (`provider.transport`), which the run runs again.
+the session prints nothing (seen in AlgoTune's trials). A start that prints nothing within `start_grace_s` (60 s by
+default, `agent.opencode.start_grace_s`; a healthy start prints within seconds) is stopped, its server with it, and
+started again in the same environment, up to 5 times; then the session ends as an outage (`provider.transport`), which
+the run runs again.
 
 ## Execution boundaries
 

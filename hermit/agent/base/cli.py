@@ -2088,8 +2088,8 @@ OPENCODE_PROVIDER = "hermit"      # the config provider a bound model is given u
 # name of hermit's own: the caller's OPENCODE_* variables never reach a session, OpenCode.dropped_env)
 OPENCODE_SESSION_KEY = "HERMIT_OPENCODE_KEY"
 # A remote session's start watchdog (OpenCode.remote_launch): how long a start may print nothing, and how many starts
-OPENCODE_START_GRACE_S = 180
-OPENCODE_STARTS = 3
+OPENCODE_START_GRACE_S = 60
+OPENCODE_STARTS = 5
 # Tools a session is not offered: questions for a person (no one answers), its own sub-agents (OpenCode takes no
 # roles), code mode (the call's tools are offered directly) and what reaches the network past the run's sandbox.
 # With code mode off, OpenCode 2.2.6 still offers opencode_worktree_remove: it asks for the `edit` permission, and no
@@ -2144,24 +2144,32 @@ class OpenCode(CliAgent):
     def remote_launch(self):
         """In a task's Harbor environment OpenCode 2.2.6's first start can stall: its client waits on the server it
         spawned, which holds its new database and never answers, and the session prints nothing until the agent's
-        time is spent (AlgoTune's trials, 2026-12-15; a later start in the same container runs). So the prompt is
-        kept, OpenCode is started in a session of its own, and one that printed nothing in `start_grace_s` (default
-        OPENCODE_START_GRACE_S) is stopped, its server with it, and started again, up to OPENCODE_STARTS times; then
-        an error event says so (provider.transport: an outage, which the run runs again)."""
+        time is spent (AlgoTune's trials, 2026-12-15; a later start in the same container runs, and a healthy start
+        prints within seconds). So the prompt is kept, OpenCode is started in a session of its own, and one that
+        printed nothing in `start_grace_s` (default OPENCODE_START_GRACE_S) is cut from the stream (what it prints as
+        it dies, a transport error, would end the session) and stopped with every process under it
+        (its server runs in a session of its own, so the tree is read from /proc: a task's image may have no ps) and
+        started again, up to OPENCODE_STARTS times; then an error event says so (provider.transport: an outage, which
+        the run runs again)."""
         grace = int(self.settings.get("start_grace_s") or OPENCODE_START_GRACE_S)
         stalled = json.dumps({"type": "error", "error": {
             "type": "provider.transport",
             "message": f"hermit: OpenCode started {OPENCODE_STARTS} times and printed nothing within {grace} s"}})
-        return (f'prompt="$HOME/.hermit-prompt"; cat > "$prompt"; n=0\n'
+        return ('tree() { local me=$1 s l; echo "$me"; for s in /proc/[0-9]*/stat; do read -r l < "$s" 2>/dev/null '
+                '|| continue; l=${l##*) }; set -- $l; if [ "$2" = "$me" ]; then s=${s#/proc/}; tree "${s%/stat}"; fi; '
+                'done; }\n'
+                'stop() { local q; for q in $1; do kill -$2 -- -$q 2>/dev/null; kill -$2 $q 2>/dev/null; done; }\n'
+                f'prompt="$HOME/.hermit-prompt"; cat > "$prompt"; n=0\n'
                 f'while [ $n -lt {OPENCODE_STARTS} ]; do\n'
                 '  n=$((n+1)); out="$HOME/.hermit-out-$n"; pidf="$HOME/.hermit-pid-$n"; : > "$out"\n'
                 '  { set -o pipefail; ( echo $BASHPID > "$pidf"; if command -v setsid >/dev/null 2>&1; then '
-                'exec setsid "$@" < "$prompt" 2>&1; else exec "$@" < "$prompt" 2>&1; fi ) | tee -a "$out"; } &\n'
+                'exec setsid "$@" < "$prompt" 2>&1; else exec "$@" < "$prompt" 2>&1; fi ) | '
+                '{ echo $BASHPID > "$pidf.tee"; exec tee -a "$out"; }; } 2>/dev/null &   # (no shell notice of a stopped start)\n'
                 '  job=$!; t=0\n'
                 f'  while [ ! -s "$out" ] && kill -0 $job 2>/dev/null && [ $t -lt {grace} ]; do sleep 1; t=$((t+1)); done\n'
                 '  if [ -s "$out" ] || ! kill -0 $job 2>/dev/null; then wait $job; exit $?; fi\n'
-                '  p=$(cat "$pidf"); kill -TERM -- -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 3\n'
-                '  kill -KILL -- -$p 2>/dev/null || kill -KILL $p 2>/dev/null; wait $job 2>/dev/null\n'
+                '  kill -KILL "$(cat "$pidf.tee")" 2>/dev/null   # what a stopped start prints never reaches the stream\n'
+                '  all=$(tree "$(cat "$pidf")"); stop "$all" TERM; sleep 3; stop "$all" KILL\n'
                 'done\n'
                 f"printf '%s\\n' {shlex.quote(stalled)}; exit 1\n")
 

@@ -782,19 +782,19 @@ def test_an_environment_pattern_that_would_take_the_accounts_key_into_the_sandbo
             Config.load(path, [f"{key}=[{json.dumps(name)}]"])
 
 
-@pytest.mark.parametrize("mode,starts,code", [("stall_once", 2, 0), ("stall", 3, 1), ("ok", 1, 0), ("fail", 1, 3)])
+@pytest.mark.parametrize("mode,starts,code", [("stall_once", 2, 0), ("stall", 5, 1), ("ok", 1, 0), ("fail", 1, 3)])
 def test_in_a_remote_environment_a_start_that_prints_nothing_is_stopped_and_started_again(tmp_path, mode, starts, code):
     """OpenCode's first start in a task's Harbor environment can stall, printing nothing (its client waits on the
     server it spawned): the remote launch keeps the prompt, stops a start that printed nothing within its grace, its
-    process group with it, and starts again; after OPENCODE_STARTS silent starts an error event (provider.transport,
-    an outage) says so. A start that prints keeps its output and its exit code."""
+    process tree with it (a server in a session of its own too), and starts again; after OPENCODE_STARTS silent starts
+    an error event (provider.transport, an outage) says so. A start that prints keeps its output and its exit code."""
     import subprocess
     from hermit.agent.base.cli import OPENCODE_STARTS
     fake = tmp_path / "fake.sh"
     fake.write_text("""#!/bin/bash
 c=$(( $(cat "$T_COUNT" 2>/dev/null || echo 0) + 1 )); echo $c > "$T_COUNT"
 case "$FAKE_MODE" in
-  stall) sleep 300 & wait ;;
+  stall) setsid sleep 300 & echo $! >> "$T_SERVERS"; trap 'echo "{\\"type\\":\\"error\\",\\"dying\\":1}"; exit 1' TERM; wait ;;
   stall_once) if [ $c -eq 1 ]; then sleep 300 & wait; fi; p=$(cat); echo "{\\"type\\":\\"text\\",\\"got\\":\\"$p\\"}" ;;
   ok) p=$(cat); echo "{\\"type\\":\\"text\\",\\"got\\":\\"$p\\"}" ;;
   fail) cat >/dev/null; echo '{"type":"text"}'; exit 3 ;;
@@ -807,11 +807,14 @@ esac
     home.mkdir()
     run = subprocess.run(["bash", "-c", script, "bash", str(fake)], input="the prompt", capture_output=True, text=True,
                          timeout=60, env={**os.environ, "HOME": str(home), "T_COUNT": str(tmp_path / "count"),
-                                          "FAKE_MODE": mode})
+                                          "T_SERVERS": str(tmp_path / "servers"), "FAKE_MODE": mode})
     assert run.returncode == code and int((tmp_path / "count").read_text()) == starts
     events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
     if mode == "stall":
         assert starts == OPENCODE_STARTS and events[-1]["error"]["type"] == "provider.transport"
+        servers = (tmp_path / "servers").read_text().split()
+        assert len(servers) == OPENCODE_STARTS and not any(Path(f"/proc/{pid}").exists() for pid in servers)
+        assert not any("dying" in event for event in events)    # what a stopped start prints never reaches the stream
     else:
         assert events and "error" not in events[-1]
     if mode in ("stall_once", "ok"):
