@@ -16,11 +16,11 @@ dataset:
   smoke: [linux-ld-preload-investigation, bb-bin-oob-read-003]  # a Python image and a Debian binary target
   patch: ../utils/patches.py:patch_security
 tasks_dir: tasks
-agent_timeout_sec: null                # each task's own limit (1,800-5,400 s)
+agent_timeout_sec: null                # each task's own limit (1,800-5,100 s)
 harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor
 environment:
   type: modal
   kwargs:
     app_name: hermit-workbuddy
-    sandbox_timeout_secs: 7200         # a sandbox's lifetime at most: the longest agent 5,400 s + verifier + setup
+    sandbox_timeout_secs: 7200         # a sandbox's lifetime at most: the longest agent 5,100 s + verifier + setup
 disk_gate_gb: 0

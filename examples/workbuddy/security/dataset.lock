@@ -4,11 +4,11 @@
   "ref": "workbuddy-sec@1.0",
   "patch": {
    "hook": "../utils/patches.py:patch_security",
-   "sha256": "45d0874316bbb0dc524d4dd9c088f58861241117416cdee26b17b40b2c90b83c",
+   "sha256": "55c8d377860d04f7c14445678c666aa61b31c0ee9f57548433bbcf2abd15f712",
    "said": "multi-step set aside: 9; Dockerfile: 51 with OpenCode 2.2.6, 0 already; test.sh: 51 wrapped, 0 already"
   }
  },
- "created": "2026-12-16T05:57:24+00:00",
+ "created": "2026-12-16T07:00:15+00:00",
  "tasks": {
   "agent-to-agent-injection-hard-multistep": "1d1e63a914df8733f3e219a90ebeadbbb98e3867922e6460fb3db62b408de719",
   "apt-multi-source-correlation-hard-multistep": "43f489ed1ff23fd63160fd0d09a74c2c6c4c09ee07743e166a46e5c26c711f02",

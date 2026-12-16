@@ -20,7 +20,14 @@ changed in the tasks, and why:
 ## Data
 
 The tasks come from the release on Hugging Face (`tencent/workbuddy-bench`, v1.0). Check the archives against its
-`SHA256SUMS`. The release's license is "tencent" (`license: other`).
+`SHA256SUMS`. The license is the release's own ("License Terms of WorkBuddy Bench"; its LICENSE says the benchmark "IS
+NOT INTENDED FOR USE WITHIN THE EUROPEAN UNION"). Code's grading also needs WorkBuddy's repository at the commit
+`utils/patches.py` pins (WORKBUDDY_COMMIT), because prepare rewrites each fragile verifier.py as WorkBuddy's runtime does:
+
+```bash
+git clone https://github.com/Tencent/workbuddy-bench ~/.cache/hermit/workbuddy-bench/src
+git -C ~/.cache/hermit/workbuddy-bench/src checkout a4ef69ca06
+```
 
 ```bash
 # wb-bench-code-v1.0.tar.gz (sha256 f60394e4...) and wb-bench-sec-v1.0.tar.gz (sha256 f615f55b...)
@@ -42,11 +49,27 @@ The Modal Harbor venv and the credentials are as in `../labbench/modal/` (`MODAL
   The network is as each task sets it: public to build, an allowlist for the agent, none for the verifier.
 - Harbor's keepalive replaces an image's CMD, as in WorkBuddy's own Harbor runs. One task starts its service through
   its compose command, which runs in Docker-in-Docker on Modal.
-- Smoke runs (2 tasks per subset), all with 0 errors:
+- Scores: Hermit's mean is the plain mean of the tasks' rewards. Security's release reports a difficulty-weighted
+  mean (easy 1, medium 1.5, hard 3, expert 6). `python examples/workbuddy/utils/score.py <eval dir>` prints both.
+- Code's grading follows WorkBuddy's runner, not only its command strings:
+  - each fragile `verifier.py` is rewritten so that one failing check does not stop the rest, with a fixed denominator;
+  - `score.json` is read before `reward.json`, scores are clamped to [0, 1], and a build or judge error scores 0;
+  - Hermit's own deployment (`AGENTS.md`, skills, the adapter's copy) is taken out of `/workspace` before grading,
+    because WorkBuddy's graders read every change there as the agent's.
+- Smoke runs (2 tasks per subset, before the review's fixes), all with 0 errors:
 
 | Subset | Task | Reward |
 |---|---|---|
 | Code | `bug_fix-easy-a_crash_in_local` (pytest_injected) | 0.333 (1 of 3 tests) |
 | Code | `product_policy-medium-coupon_eligibility` (script_verifier) | 0.77–0.85 |
 | Security | `linux-ld-preload-investigation` | 0.79–0.82 |
-| Security | `bb-bin-oob-read-003` | 1.0 |
+| Security | `bb-bin-oob-read-003` | 1.0 (its image ships a working PoC under /usr/local/share/secbench: the release's) |
+
+After the fixes (an adapter deployed for Code), all with 0 errors:
+
+| Subset | Task | Reward |
+|---|---|---|
+| Code | `repo_understanding-hard-interface_http_flow` (its repository tracks AGENTS.md) | 0.733 (business.patch empty) |
+| Code | `testing-medium-format_errors` | 1.0 (14 of 14) |
+| Security | `bb-bin-stack-auth-002` (compose, Docker-in-Docker) | 1.0 |
+| Security | `supply-chain-npm-postinstall-hard-multistep` (node:20-slim) | 1.0 |

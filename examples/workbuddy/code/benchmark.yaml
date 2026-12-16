@@ -19,5 +19,5 @@ environment:
   type: modal
   kwargs:
     app_name: hermit-workbuddy         # the Modal app every sandbox of these configs runs under
-    sandbox_timeout_secs: 3600         # a sandbox's lifetime at most: agent 1,800 s + verifier 600 s + setup
+    sandbox_timeout_secs: 4200         # a sandbox's lifetime at most: agent 1,800 s + verifier 600 s + setup, with margin
 disk_gate_gb: 0                        # no local Docker: its disk gate off
