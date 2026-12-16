@@ -143,6 +143,11 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- `dataset.split.stratify` (`hermit.harbor.dataset`): a task.toml `[metadata]` field (a category) whose groups each
+  give train, val and test their share (largest remainders, the same totals, seeded). With a plain seeded shuffle a
+  small group can fall wholly in one split (WorkBuddy Security's 6 white-box tasks all fell in test); without the key
+  the split is the one it always was. `examples/workbuddy/security/` splits by `category`.
+
 - OpenCode signs in with its account, as Codex and Claude Code do with theirs: `login: opencode-go` (the Go
   subscription) and `login: opencode-zen` (the Zen balance) run OpenCode's own provider with the account's key
   (`OPENCODE_API_KEY`), the model named as OpenCode names it ([OpenCode account](docs/guides/opencode-account.md)).

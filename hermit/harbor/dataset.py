@@ -34,7 +34,8 @@ the block), everything written beside that file:
                                    # with the ref, the tasks' source, recorded in the lock and in the download
       rollouts: 1                  # k > 1: rows <task>#1..k, a task's rows together
       split: {train: 50, val: 31, test: rest, seed: 0}   # task counts (test: rest = what train and val leave), or
-                                   # in_sample: train and test are every row
+                                   # in_sample: train and test are every row; stratify: a task.toml [metadata]
+                                   # field (each group's share in every split, largest remainders)
       smoke: [figqa-0001]          # rows <task>#0 (splits/smoke.txt, in tasks.jsonl too): a smoke trial is never an
                                    # eval trial's row
       view: fields.py:public_task  # optional public row projection for tasks.jsonl, including smoke rows
@@ -73,6 +74,7 @@ import json
 import os
 from pathlib import Path
 import random
+import tomllib
 import re
 import shutil
 import stat
@@ -201,18 +203,64 @@ def check_lock(tasks_dir: Path, lock_path: Path) -> list[str]:
 
 # ---- splits ------------------------------------------------------------------------------------------------------
 
-def split(tasks_dir: Path, *, train: int, test, seed: int = 0, val: int = 0) -> dict[str, list[str]]:
+def split(tasks_dir: Path, *, train: int, test, seed: int = 0, val: int = 0,
+          stratify: str | None = None) -> dict[str, list[str]]:
     """A deterministic split of the task names: shuffled with `seed`, the first `train` for training, then `val`,
     then `test` (a number, or "rest": every task train and val leave). Rows of one task (its rollouts, its steps) go
-    together; `index` expands names to rows."""
+    together; `index` expands names to rows. With `stratify`, a field of task.toml's [metadata] (a category): each
+    group of tasks that share its value gives train and val their share of it (largest remainders, the same totals),
+    so that no group is left out of a split by chance."""
     names = [t.name for t in task_dirs(tasks_dir)]
     train, val = _count(train, "train"), _count(val or 0, "val")
     test = len(names) - train - val if str(test) == "rest" else _count(test, "test")
     if test < 0 or train < 0 or val < 0 or train + val + test > len(names):
         raise ValueError(f"{train}+{val}+{test} tasks asked for, {len(names)} present")
-    random.Random(seed).shuffle(names)
-    return {"train": sorted(names[:train]), "val": sorted(names[train:train + val]),
-            "test": sorted(names[train + val:train + val + test])}
+    rng = random.Random(seed)
+    if not stratify:
+        rng.shuffle(names)
+        return {"train": sorted(names[:train]), "val": sorted(names[train:train + val]),
+                "test": sorted(names[train + val:train + val + test])}
+    groups: dict[str, list[str]] = {}
+    for name in sorted(names):
+        groups.setdefault(str(_metadata(Path(tasks_dir) / name).get(stratify, "")), []).append(name)
+    for key in sorted(groups):
+        rng.shuffle(groups[key])
+    total = len(names)
+    taken = {key: 0 for key in groups}
+    parts = {}
+    for part, want in (("train", train), ("val", val), ("test", test)):
+        share = _shares({k: len(v) - taken[k] for k, v in groups.items()},
+                        {k: len(v) * want / total for k, v in groups.items()}, want, rng)
+        parts[part] = sorted(n for k, v in groups.items() for n in v[taken[k]:taken[k] + share[k]])
+        for k in groups:
+            taken[k] += share[k]
+    return parts
+
+
+def _metadata(task: Path) -> dict:
+    """A task's task.toml [metadata] ({} when it has none)."""
+    try:
+        return tomllib.loads((task / "task.toml").read_text(encoding="utf-8")).get("metadata") or {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _shares(left: dict, ideal: dict, want: int, rng) -> dict:
+    """`want` tasks over the groups: each its ideal share's whole part (no more than it has left), then one more to the
+    largest remainders (ties in a seeded order) until `want` is reached."""
+    share = {k: min(left[k], int(ideal[k])) for k in left}
+    order = sorted(left, key=lambda k: (-(ideal[k] - int(ideal[k])), rng.random()))
+    while sum(share.values()) < want:
+        grew = False
+        for k in order:
+            if sum(share.values()) >= want:
+                break
+            if share[k] < left[k]:
+                share[k] += 1
+                grew = True
+        if not grew:
+            break
+    return share
 
 
 def _count(value, what: str) -> int:
@@ -375,9 +423,10 @@ def dataset_block(benchmark: Path) -> dict:
                          "the registry's @head, which moves)")
     split_spec = block.get("split", "in_sample")
     if split_spec != "in_sample" and not (isinstance(split_spec, dict) and set(split_spec) <= {"train", "val", "test",
-                                                                                                   "seed"}
+                                                                                                   "seed", "stratify"}
                                           and "train" in split_spec and "test" in split_spec):
-        raise ValueError("dataset.split is in_sample or {train, val, test (a number or rest), seed}")
+        raise ValueError("dataset.split is in_sample or {train, val, test (a number or rest), seed, stratify (a "
+                         "task.toml [metadata] field)}")
     return block
 
 
@@ -658,7 +707,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
         parts.update(train=ids, val=[], test=ids)
     else:
         names = split(tasks, train=split_spec["train"], val=split_spec.get("val", 0), test=split_spec["test"],
-                      seed=int(split_spec.get("seed", 0)))
+                      seed=int(split_spec.get("seed", 0)), stratify=split_spec.get("stratify"))
         parts.update({k: ids_for(rows, v) for k, v in names.items()})
     sizes = None
     if block.get("image_sizes"):

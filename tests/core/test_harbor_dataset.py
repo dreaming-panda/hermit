@@ -1064,3 +1064,31 @@ def test_a_tasks_link_is_hashed_by_its_own_text_never_by_what_it_leads_to(tmp_pa
     (task / "environment" / "data.txt").unlink()
     (task / "environment" / "data.txt").symlink_to(tmp_path / "other.txt")
     assert dataset.digest(task) != first
+
+
+def test_a_stratified_split_gives_every_group_its_share_and_the_same_totals(tmp_path):
+    """split(stratify=field): each group of tasks that share a task.toml [metadata] value gives train, val and test
+    their share of it (largest remainders), with the totals asked for; deterministic; without stratify, the plain
+    seeded shuffle as before. A group of 6 among 51 tasks, split 15/5/31, is no longer left out of train by chance."""
+    from hermit.harbor.dataset import split
+    sizes = {"a": 6, "b": 13, "c": 11, "d": 8, "e": 7, "f": 6}
+    for group, n in sizes.items():
+        for i in range(n):
+            task = tmp_path / f"{group}-{i:02d}"
+            (task / "tests").mkdir(parents=True)
+            (task / "instruction.md").write_text("do it\n")
+            (task / "tests" / "test.sh").write_text("#!/bin/bash\n")
+            (task / "task.toml").write_text(f'[metadata]\ncategory = "{group}"\n')
+    parts = split(tmp_path, train=15, val=5, test="rest", seed=42, stratify="category")
+    assert {k: len(v) for k, v in parts.items()} == {"train": 15, "val": 5, "test": 31}
+    assert len(set(parts["train"]) | set(parts["val"]) | set(parts["test"])) == 51
+    for group, n in sizes.items():
+        counts = {k: sum(1 for name in v if name.startswith(group + "-")) for k, v in parts.items()}
+        assert counts["train"] >= 1 and counts["test"] >= 1 and sum(counts.values()) == n
+        assert abs(counts["train"] - n * 15 / 51) < 1 and abs(counts["test"] - n * 31 / 51) < 1.5
+    assert split(tmp_path, train=15, val=5, test="rest", seed=42, stratify="category") == parts
+    plain = split(tmp_path, train=15, val=5, test="rest", seed=42)
+    import random
+    names = sorted(p.name for p in tmp_path.iterdir())
+    random.Random(42).shuffle(names)
+    assert plain["train"] == sorted(names[:15])                 # the unstratified split is the one it always was

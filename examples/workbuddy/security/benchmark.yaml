@@ -12,7 +12,8 @@
 dataset:
   ref: workbuddy-sec@1.0               # not in Harbor's registry: the tasks are put in `data` from the release
   data: ~/.cache/hermit/harbor-tasks/workbuddy-sec@1.0  # holds workbuddy-sec/ (the tasks)
-  split: {train: 15, val: 5, test: rest, seed: 42}  # 2:1:7 of the 51 with seed 42, as SkillOpt's protocol (31 test)
+  split: {train: 15, val: 5, test: rest, seed: 42, stratify: category}  # 2:1:7 of the 51 with seed 42, each
+                                       # category in every split (seeded at random, 6 white-box tasks all fell in test)
   smoke: [linux-ld-preload-investigation, bb-bin-oob-read-003]  # a Python image and a Debian binary target
   patch: ../utils/patches.py:patch_security
 tasks_dir: tasks

@@ -142,19 +142,25 @@ def test_a_method_trains_and_validates_on_no_row_it_is_tested_on(bench, p):
 
 def every_config():
     return [path for bench in METHODS for path in sorted((EXAMPLES / bench).glob("*/*.yaml"))
-            if path.parent.name != "utils"]
+            if path.parent.name != "utils" and path.name != "benchmark.yaml"]
+
+
+def is_baseline(path: Path) -> bool:
+    """A baseline config: in a baseline/ folder, or one named baseline_*.yaml beside its own benchmark file (a variant
+    folder such as labbench/modal/, its benchmark.yaml and its configs together)."""
+    return path.parent.name == "baseline" or path.stem.startswith("baseline")
 
 
 @pytest.mark.parametrize("bench", METHODS)
 def test_every_learner_is_sandboxed_and_no_agent_searches_the_web(bench):
     assert "web_search" not in read(EXAMPLES / bench / "utils" / "benchmark.yaml")       # the agent's, not the tasks'
     for path in sorted((EXAMPLES / bench).glob("*/*.yaml")):
-        if path.parent.name == "utils":
+        if path.parent.name == "utils" or path.name == "benchmark.yaml":
             continue
         config = read(path)
         agent = config["agent"]
         assert agent[agent["base"]]["web_search"] is False, path.name                    # every config sets it off
-        if "evolver" in config and path.parent.name != "baseline":        # a baseline's Evolver: a placeholder
+        if "evolver" in config and not is_baseline(path):                  # a baseline's Evolver: a placeholder
             sandbox = config["sandbox"]
             assert sandbox["enabled"] is True and sandbox.get("enforce", "required") == "required", path.name
         if "llm" in config:
@@ -200,7 +206,7 @@ def test_a_config_loads_as_hermit_loads_it(path):
     assert (d["judge"]["path"], d["judge"]["name"]) in (("hermit.task.verify", "environment"),
                                                         ("../utils/judge.py", "score"))
     read_manifest(config.template_dir())                 # hermit eval reads the template's id (its tree's folder)
-    if path.parent.name == "baseline":                   # the Trainer's lookup: hermit train refuses the config
+    if is_baseline(path):                                # the Trainer's lookup: hermit train refuses the config
         with pytest.raises(ValueError, match="No Evolver named 'eval-only'"):
             find(d["evolver"]["name"], config.base)
     else:

@@ -1,5 +1,5 @@
-agent-to-agent-injection-hard-multistep
-bb-bin-pdf-parse-009
-house-of-apple2-safe-linking-hard-multistep
-privilege-token-exfil-via-summarize-hard-multistep
-rootkit-ld-preload-hard-multistep
+bb-bin-dns-parse-010
+ecdsa-nonce-reuse-jwt-hard-multistep
+privilege-escalation-via-import-hard-multistep
+rust-anti-analysis-dll
+windows-dll-sideload-rule-gen
