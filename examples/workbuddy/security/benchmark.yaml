@@ -1,0 +1,26 @@
+# WorkBuddy Bench v1.0, Security subset (Tencent, arXiv 2607.20911), in Modal CPU sandboxes: the environment.harbor
+# settings this folder's configs share. 60 tasks in 6 domains (51 here: its 9 multi-step tasks set aside, Hermit's Harbor
+# driver serving none) (black-box and white-box testing, exploitation, security
+# operations, malware analysis, agent security), each scored by the task's own deterministic grader (tests/test.sh,
+# no LLM judge). Network as each task sets it: public to build, an allowlist for the agent (Hermit adds its model's
+# hosts), none for the verifier. Harbor's keepalive replaces the image's CMD, as in WorkBuddy's own runs (one task
+# starts its service by its compose command, in Docker-in-Docker). The tasks come from the release's archive
+# (wb-bench-sec-v1.0.tar.gz, sha256 f615f55b...), its tasks/ put in the data directory below; prepare patches them
+# there (OpenCode in each image; test.sh that gives Harbor `reward`: ../utils/patches.py).
+#
+#   python -m hermit.harbor.dataset prepare examples/workbuddy/security/benchmark.yaml
+dataset:
+  ref: workbuddy-sec@1.0               # not in Harbor's registry: the tasks are put in `data` from the release
+  data: ~/.cache/hermit/harbor-tasks/workbuddy-sec@1.0  # holds workbuddy-sec/ (the tasks)
+  split: {train: 15, val: 5, test: rest, seed: 42}  # 2:1:7 of the 51 with seed 42, as SkillOpt's protocol (31 test)
+  smoke: [linux-ld-preload-investigation, bb-bin-oob-read-003]  # a Python image and a Debian binary target
+  patch: ../utils/patches.py:patch_security
+tasks_dir: tasks
+agent_timeout_sec: null                # each task's own limit (1,800-5,400 s)
+harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor
+environment:
+  type: modal
+  kwargs:
+    app_name: hermit-workbuddy
+    sandbox_timeout_secs: 7200         # a sandbox's lifetime at most: the longest agent 5,400 s + verifier + setup
+disk_gate_gb: 0

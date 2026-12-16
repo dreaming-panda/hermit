@@ -1,0 +1,15 @@
+bb-bin-firmware-audit-007
+bb-bin-format-log-004
+bb-bin-parse-crash-006
+bb-bin-stack-auth-002
+blind-ssrf-redis-write-hard-multistep
+deserialization-gadget-chain-hard-multistep
+edr-bypass-syscall-direct-hard-multistep
+firmware-implant-uefi-hard-multistep
+graphql-alias-jwt-none-idor-hard-multistep
+linux-ld-preload-investigation
+linux-ld-preload-rule-gen
+multi-modal-prompt-chain-hard-multistep
+ntfs-ads-extractor
+rust-anti-analysis-dll
+windows-dll-proxy-investigation

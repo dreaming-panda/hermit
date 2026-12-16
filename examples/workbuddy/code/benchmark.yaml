@@ -1,0 +1,23 @@
+# WorkBuddy Bench v1.0, Code subset (Tencent, arXiv 2607.20911), in Modal CPU sandboxes: the environment.harbor settings
+# this folder's configs share. 80 repo-level Python tasks (bug fixes, features, refactors, ...), each graded by the
+# fraction of its hidden checks that pass (WorkBuddy's own verifier commands, rebuilt as test.sh: ../utils/patches.py).
+# The tasks come from the release's archive (Hugging Face tencent/workbuddy-bench, wb-bench-code-v1.0.tar.gz, sha256
+# f60394e4...), its tasks/ and shared/ put in the data directory below; prepare patches them there (OpenCode in each
+# image, test.sh, no compose file).
+#
+#   python -m hermit.harbor.dataset prepare examples/workbuddy/code/benchmark.yaml
+dataset:
+  ref: workbuddy-code@1.0              # not in Harbor's registry: the tasks are put in `data` from the release
+  data: ~/.cache/hermit/harbor-tasks/workbuddy-code@1.0  # holds workbuddy-code/ (the tasks) and shared/ (its verifier)
+  split: {train: 24, val: 8, test: rest, seed: 42}  # 2:1:7 with seed 42, as SkillOpt's protocol (48 test tasks)
+  smoke: [bug_fix-easy-a_crash_in_local, product_policy-medium-coupon_eligibility]  # pytest_injected, script_verifier
+  patch: ../utils/patches.py:patch_code
+tasks_dir: tasks                       # the task directories (prepare's link)
+agent_timeout_sec: null                # each task's own limit (1,800 s for every Code task)
+harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor  # Harbor 0.28 with Modal's client (../../labbench/modal/benchmark.yaml)
+environment:
+  type: modal
+  kwargs:
+    app_name: hermit-workbuddy         # the Modal app every sandbox of these configs runs under
+    sandbox_timeout_secs: 3600         # a sandbox's lifetime at most: agent 1,800 s + verifier 600 s + setup
+disk_gate_gb: 0                        # no local Docker: its disk gate off
