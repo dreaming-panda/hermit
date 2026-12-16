@@ -1,0 +1,76 @@
+# LAB-Bench FigQA with SkillOpt in Modal CPU sandboxes, in the SkillOpt paper's protocol as ../skillopt/run_codex.yaml
+# (36 train, 18 validation, 127 test; 4 epochs, every training question each epoch, reflection minibatches of 8, at
+# most 4 edits a step decaying to 2, a strict validation gate on the right letter, from the second epoch the slow
+# update and the meta skill), with OpenCode 2.2.6 and DeepSeek V4.1 Flash (medium effort) on an OpenCode Go
+# subscription as the acting agent in each question's Modal sandbox (benchmark.yaml) and as the learner (one
+# text-only OpenCode session per chat call, in this machine's sandbox). What differs from run_codex.yaml besides the
+# model: half the analyst workers (8), the learner sharing the Go plan with the agent.
+#
+#   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
+#   python -m hermit.harbor.dataset prepare examples/labbench/modal/benchmark.yaml
+#   hermit train --config examples/labbench/modal/skillopt_opencode_go.yaml        # again to resume
+#   hermit eval  --config examples/labbench/modal/skillopt_opencode_go.yaml --adapter final
+#
+# baseline_opencode_go.yaml tests no adapter on the same 127 questions.
+data:
+  tasks: tasks.jsonl
+  train: splits/train.txt              # 36 tasks
+  val: splits/val.txt                  # 18 tasks: the gate
+  test: splits/test.txt                # 127 tasks
+  step_size: 40                        # the paper's rollout batch: every training task, one step an epoch
+  shuffle_seed: 42
+task_info: ../utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal, none here: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the task's entrypoint, no Docker disk gate
+    jobs_dir: ~/.cache/hermit/harbor/jobs/labbench-modal-opencode-go  # this folder's trial directories
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: the verifier's reward
+  name: environment
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first (`--adapter root`)
+evolver:
+  name: skillopt
+  params:
+    total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
+    minibatch_size: 8                  # the paper's reflection minibatch
+    merge_batch_size: 8
+    analyst_workers: 8                 # half the paper's 16: the learner's calls share the Go plan with the agent
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    use_gate: true                     # strict: a candidate must beat the current skill on validation
+    gate_metric: hard                  # the right letter
+    slow_update_samples: 20            # from epoch 2, at its end: the last two epochs' skills on 20 training tasks
+    slow_update_gate: true             # and the slow update passes the validation gate too, as in the paper
+    use_meta_skill: true               # from epoch 2 too: guidance for the learner only, never deployed, not gated
+    trajectory_view: paper             # the trajectories as the paper's analyst saw them
+    codex_trace_to_optimizer: false    # SkillOpt's Codex trace summary reads its own harness (task.md, SKILL.md,
+                                       # <answer>), not a Harbor task: off for both CLIs
+    promote_final: false               # the paper's code hands back the best skill as it is
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox                   # a bubblewrap sandbox of its own: an empty workspace, opencode.ai only
+  timeout: 3600
+  plan_max_wait_s: null                # a call waits for the plan's window however long it holds
+sandbox:
+  enabled: true
+trainer:
+  run_name: modal-opencode-go-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/modal-opencode-go-skillopt  # one adapter tree per run: runs can train side by side
+  epochs: 4                            # the paper's 4 epochs
+  save_freq: {steps: 1}
+  call_timeout_min: 10080              # a week: a step's reflection and gate, and a wait for the plan's window
+  budget: {usd: null, tokens: null, hours: null}
+eval:
+  repeats: 1

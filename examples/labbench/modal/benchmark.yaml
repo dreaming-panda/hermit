@@ -1,0 +1,24 @@
+# LAB-Bench FigQA in Modal CPU sandboxes: the environment.harbor settings this folder's configs share. The tasks are
+# ../utils/benchmark.yaml's (the same ref, split and seed, so the same questions in each split), patched as there and
+# with OpenCode 2.2.6 in each image (patches.py), in a data directory of their own (the patch differs). Harbor 0.28
+# runs each task in a Modal sandbox built from the task's Dockerfile (its own venv, with Modal's client), on 1 CPU and
+# 2 GB (the task's own); the sandbox runs the task's entrypoint (it shuffles the choices and writes
+# /app/instruction.md and the mapping the verifier reads; Harbor's default keepalive would skip it), which then sleeps.
+# Modal's credentials come from the environment (MODAL_TOKEN_ID, MODAL_TOKEN_SECRET), so the local Docker disk gate is
+# off.
+#
+#   python -m hermit.harbor.dataset prepare examples/labbench/modal/benchmark.yaml
+dataset:
+  ref: labbench@1.0                    # 181 multiple-choice questions about figures of biology papers
+  split: {train: 36, val: 18, test: rest, seed: 42}  # SkillOpt's split: 2:1:7 with its seed 42 (127 test tasks)
+  smoke: [figqa-0001, figqa-0002]      # rows <task>#0 (splits/smoke.txt)
+  patch: patches.py:patch_tasks        # LAB-Bench's patch (../utils/patches.py), then OpenCode in each image
+tasks_dir: tasks                       # the 181 task directories (prepare's link, outside the checkout)
+agent_timeout_sec: null                # each task's own limit (300 s for every task)
+harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor  # Harbor 0.28 with Modal's client, a venv of its own
+environment:
+  type: modal
+  kwargs:
+    keepalive: [/entrypoint.sh]        # the task's entrypoint (setup, then `exec sleep infinity`), not Harbor's no-op
+    app_name: hermit-labbench          # the Modal app every sandbox of these configs runs under
+disk_gate_gb: 0                        # no local Docker: its disk gate off (the host's /tmp gate stays)
