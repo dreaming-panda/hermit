@@ -3128,3 +3128,18 @@ def test_separate_verifier_staging_preserves_submitted_directory_access_across_h
         [0o755, 0o751, 0o700, 0o775],
     ]
     assert outside.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("exc_type", ["SandboxTerminatedError", "SandboxTimeoutError", "ClientClosed", "InternalFailure",
+                                      "ResourceExhaustedError", "ImageBuildError", "SandboxFilesystemError"])
+def test_a_modal_sandbox_that_failed_is_infra_and_runs_again_not_the_agents_zero(exc_type):
+    """Modal's own errors (a sandbox terminated or past its time, the client closed, Modal's service): the environment
+    failed, not the agent, so the rollout is infra and runs again instead of scoring 0."""
+    from hermit.environment.harbor_errors import classify
+    verdict = classify({"exception_info": {"exception_type": exc_type, "exception_message": "sandbox gone"},
+                        "verifier_result": None})
+    assert verdict["status"] == "infra" and verdict["failure_cause"] == "sandbox_failed"
+    # an exec that ran past its time may be the agent's own command: left unlisted, as a generic name is
+    left = classify({"exception_info": {"exception_type": "ExecTimeoutError", "exception_message": "exec timed out"},
+                     "verifier_result": None})
+    assert left["failure_cause"] == "unclassified"

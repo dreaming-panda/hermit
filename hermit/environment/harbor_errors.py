@@ -4,8 +4,8 @@ an environment (hermit.environment.harbor.HarborEnvironments.verdict) is `classi
 then `verifier_timeout_verdict` and `verifier_verdict`, as the runner read a trial.
 
 Harbor 0.25.0's error policy (harbor/models/trial/error_policy.py) maps exception types to failure causes. It is copied
-here so that Hermit's side never imports Harbor: Harbor lives in its own venv (Python 3.13). An unlisted exception
-type is `unclassified`. What the policy grades as the agent's result although its cause is the verifier's (GRADED) is
+here so that Hermit's side never imports Harbor: Harbor lives in its own venv (Python 3.13), with the infra errors of
+the Modal environment (modal.exception's) beside it. An unlisted exception type is `unclassified`. What the policy grades as the agent's result although its cause is the verifier's (GRADED) is
 the agent's here too.
 
     status       condition
@@ -35,7 +35,13 @@ FAILURE_CAUSE: dict[str, str] = {name: cause for cause, names in {
     "sandbox_failed": ("EnvironmentStartTimeoutError", "SandboxBuildFailedError", "AgentSetupTimeoutError",
                        "HealthcheckError", "SandboxLikelyOutOfMemoryError", "MemoryLimitExceededError",
                        "SSHAccessError", "GKEExecStreamClosedError", "GKEPodNotFoundError", "RuntimeRequestError",
-                       "AddTestsDirError", "DownloadVerifierDirError"),
+                       "AddTestsDirError", "DownloadVerifierDirError",
+                       # Modal's (Harbor 0.28's Modal environment raises modal.exception's own): the sandbox, its
+                       # image or Modal's service failed, never the agent; an exec past its time (ExecTimeoutError) and
+                       # the generic names (InternalError, ConnectionError, TimeoutError) left unlisted
+                       "SandboxTerminatedError", "SandboxTimeoutError", "SandboxPaused", "ClientClosed",
+                       "InternalFailure", "ResourceExhaustedError", "ImageBuildError", "MountUploadTimeoutError",
+                       "ServiceError", "SandboxFilesystemError"),
     "model_provider_failed": ("ApiError", "ApiRateLimitError", "ApiInternalServerError", "ApiOverloadedError",
                               "ApiConnectionClosedError", "ApiResponseStalledError", "UnknownApiError",
                               "NetworkConnectionError", "ApiConnectionError", "ApiUsageLimitError",

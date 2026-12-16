@@ -33,21 +33,23 @@ ANCHOR = "WORKDIR /app\n"
 
 
 def patch_tasks(tasks: Path) -> str:
-    """LAB-Bench's patch, then OpenCode in every task's Dockerfile; what was done. Idempotent; a Dockerfile without
-    the anchor is refused before any is changed."""
-    said = _base.patch_tasks(tasks)
+    """OpenCode in every task's Dockerfile, then LAB-Bench's patch; what was done. Idempotent (a Dockerfile counts as
+    done only with this exact step before its anchor); every Dockerfile is read before any task is changed, and one
+    in neither form (no single anchor, or a changed step) is refused."""
     files = sorted(Path(tasks).glob("*/environment/Dockerfile"))
     if not files:
         raise ValueError(f"no */environment/Dockerfile under {tasks}: not LAB-Bench's tasks")
     edits, already = [], 0
     for file in files:
         text = file.read_text(encoding="utf-8")
-        if MARK in text:
+        if text.count(STEP + ANCHOR) == 1:
             already += 1
-        elif text.count(ANCHOR) == 1:
+        elif MARK not in text and text.count(ANCHOR) == 1:
             edits.append((file, text.replace(ANCHOR, STEP + ANCHOR)))
         else:
-            raise ValueError(f"{file}: no single `WORKDIR /app` line to put OpenCode before; read it first")
+            raise ValueError(f"{file}: neither as published (one `WORKDIR /app`) nor with this patch's OpenCode step; "
+                             "read it first")
+    said = _base.patch_tasks(tasks)                  # refuses, changing nothing, what it does not know
     for file, text in edits:
         file.write_text(text, encoding="utf-8")
     return f"{said}; Dockerfile: {len(edits)} with OpenCode 2.2.6, {already} already"

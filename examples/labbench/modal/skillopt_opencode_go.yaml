@@ -4,7 +4,8 @@
 # update and the meta skill), with OpenCode 2.2.6 and DeepSeek V4.1 Flash (medium effort) on an OpenCode Go
 # subscription as the acting agent in each question's Modal sandbox (benchmark.yaml) and as the learner (one
 # text-only OpenCode session per chat call, in this machine's sandbox). What differs from run_codex.yaml besides the
-# model: half the analyst workers (8), the learner sharing the Go plan with the agent.
+# model: half the analyst workers (8), the learner sharing the Go plan with the agent; 16 sandboxes at a time (8 there:
+# Modal's, not this machine's).
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
 #   python -m hermit.harbor.dataset prepare examples/labbench/modal/benchmark.yaml

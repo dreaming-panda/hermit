@@ -4,11 +4,11 @@
   "ref": "labbench@1.0",
   "patch": {
    "hook": "patches.py:patch_tasks",
-   "sha256": "c871e0a3a3917fb1dad251701919475cb1787f45287b1ec30836027bbae90458",
-   "said": "setup.py: 181 patched, 0 already patched; test.sh: 181 patched, 0 already patched; Dockerfile: 181 with OpenCode 2.2.6, 0 already"
+   "sha256": "b3a95d140f77d63dc36c2851bc3163df2bdb65c7391538ef463a701116eac41c",
+   "said": "setup.py: 0 patched, 181 already patched; test.sh: 0 patched, 181 already patched; Dockerfile: 0 with OpenCode 2.2.6, 181 already"
   }
  },
- "created": "2026-12-16T03:02:15+00:00",
+ "created": "2026-12-16T03:18:04+00:00",
  "tasks": {
   "figqa-0001": "1ee54a23e584814a79ffc2e413ce164f634553ed2a46f26cea62065a0c9aebc7",
   "figqa-0002": "f802067e29c3859e22845ecaa4a4deb780a8c742662304a57ac32b36b6b5e4ce",

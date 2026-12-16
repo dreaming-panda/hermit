@@ -7,6 +7,8 @@
 # Modal's credentials come from the environment (MODAL_TOKEN_ID, MODAL_TOKEN_SECRET), so the local Docker disk gate is
 # off.
 #
+#   uv venv --python 3.13 ~/.cache/hermit/harbor-venv-modal
+#   VIRTUAL_ENV=~/.cache/hermit/harbor-venv-modal uv pip install 'harbor[modal]==0.28.0' modal==1.7.0
 #   python -m hermit.harbor.dataset prepare examples/labbench/modal/benchmark.yaml
 dataset:
   ref: labbench@1.0                    # 181 multiple-choice questions about figures of biology papers
@@ -21,4 +23,6 @@ environment:
   kwargs:
     keepalive: [/entrypoint.sh]        # the task's entrypoint (setup, then `exec sleep infinity`), not Harbor's no-op
     app_name: hermit-labbench          # the Modal app every sandbox of these configs runs under
+    sandbox_timeout_secs: 3600         # a sandbox's lifetime at most (Harbor's default a day): a driver that died
+                                       # leaves none running past it (a trial: under 10 min); `modal container list`
 disk_gate_gb: 0                        # no local Docker: its disk gate off (the host's /tmp gate stays)
