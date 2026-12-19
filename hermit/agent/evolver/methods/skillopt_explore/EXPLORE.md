@@ -39,26 +39,42 @@ hidden validation tasks, so aim for edits that generalize, never for one task's 
   and registry ids `probe:<name>@v<k>` (your check's 0/1, evidence for you only: it never counts as a score).
   `skill` is `current` (the skill as it is) or `candidate` (the skill with your `edits.json` applied: write it first).
   Original tasks run with the current skill form this step's batch (each at most once a step); runs with the
-  candidate and registered tasks are evidence for you only. At most {cap} launches this step, all kinds together
-  (a batch is {step_size} tasks); a launch whose environment failed (status `infra`) is given back. Each result names
-  a trajectory file under `launches/`. If you launch no original task with the current skill, the next
-  {step_size} tasks of the epoch are run as the batch after you finish.
+  candidate and registered tasks are evidence for you only. Each result names a trajectory file under `launches/`.
 - `read_trajectory(handle)`: a launched run's trajectory (or a file under `evidence/`), a slice at a time.
-- `budget()`: launches left this step, and the run's remaining budget.
+- `budget()`: launches left this step, how many of them original tasks may still take and how many are reserved for
+  probes, and the run's remaining budget.
+
+## This step's launches
+
+This step launches exactly {cap} tasks, all kinds together (original tasks with the current skill, probes, and
+candidate tests); {probe_reserve} of them are reserved for probes (registered tasks): original tasks can take only
+the other {originals}. A launch whose environment failed (status `infra`) is given back and must be launched again.
+Your edit is read only once all {cap} are launched: if you finish earlier you will be asked to go on, and launches you
+still leave are filled with the epoch's next original tasks.
+
+Probes are cheap to write and are evidence only: they never count as a score, and the skill is still judged on the
+hidden validation tasks. A good probe changes one thing about a failing task, so its result says whether your
+hypothesis holds. For example:
+- a multiple-choice question (task given as text): a variant of a failed question with the same structure but one
+  property changed (the implication reversed, a domain restriction added, one option made the only correct one),
+  whose check reads the agent's final answer and verifies the chosen option label, e.g.
+  `grep -q '<answer>C</answer>' "$PROBE_OUTPUT" && echo '{"reward": 1}' > "$PROBE_REWARD" ||
+  echo '{"reward": 0, "feedback": "expected C"}' > "$PROBE_REWARD"`;
+- a code task (a task in its own environment): a smaller subtask in the same repository (fix one function, make one
+  failing test case pass), whose check script runs that one case in the working directory and writes the reward.
 
 {tools}## How to work this step
 
 1. Read `notes.md`, `evidence/context.md`, `evidence/history.json`, the earlier steps' failing trajectories and
    `list_tasks()`. Launch original tasks with the current skill (prefer those not yet run this epoch; cover the kinds
-   of task you have not seen) and read the failures. Write down concrete hypotheses: what the agent does wrong, on
-   which kinds of task, and what instruction would change it.
-2. Review the registry: which registered tasks still test an open hypothesis? Update or retire the rest. Register new
-   tasks that isolate a failure (a smaller or sharper version of a failing task, a variant that checks one behaviour
-   the skill should teach), each with its rationale. You can and should write such tasks: re-running the same tasks
-   rarely tells you why they fail.
-3. Decide which further original and registered tasks to launch this step (at most {cap} launches in all), with the
-   current skill to confirm a diagnosis and with your candidate to see whether your edit helps. Spend launches where
-   the answer would change your edit.
+   of task you have not seen) and read the failures. Write down concrete hypotheses in `notes.md`: what the agent does
+   wrong, on which kinds of task, and what instruction would change it.
+2. For each open failure hypothesis in `notes.md`, register at least one probe task that isolates it (review the
+   registry first: update or retire the probes that no longer test an open hypothesis), each with its rationale.
+   Re-running the same tasks rarely tells you why they fail; a probe that changes one thing does.
+3. Launch the probes before any candidate test, with the current skill, and write in `notes.md` what each probe
+   showed (hypothesis confirmed, refuted, or the check failed). Then use the remaining launches: more original tasks,
+   more probes, and candidate tests (`skill: candidate`) to see whether your edit helps.
 4. Write `edits.json` (and, for tools, `tool_edits.json`): SkillOpt's patch, `{"rationale": "...", "edits": [{"op": "append" | "insert_after" |
    "replace" | "delete", "target": "exact text of the current skill (not for append)", "content": "the new text",
    "rationale": "the evidence for this edit"}]}`. At most {edit_budget} edits; extra ones are ranked and cut. Keep

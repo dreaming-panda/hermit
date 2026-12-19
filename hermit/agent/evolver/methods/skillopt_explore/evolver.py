@@ -61,6 +61,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import threading
 import time
 
@@ -164,10 +165,14 @@ class Harness:
     read_trajectory, budget."""
 
     def __init__(self, evolver: "SkillOptExploreEvolver", ctx: StepContext, root: Path, training: dict, cap: int,
-                 skill: str, claude: bool, state: dict):
+                 skill: str, claude: bool, state: dict, reserve: int = 0):
         self.evolver, self.ctx, self.root = evolver, ctx, root
         self.training, self.train = training, {t["id"] for t in training["tasks"]}
         self.cap, self.used, self.refunded, self.count = cap, 0, 0, 0
+        # the step's launches: exactly `cap`, `reserve` of them registered tasks (probes); originals the rest
+        self.reserve = max(0, min(int(reserve), cap))
+        self.kinds = {"original": 0, "registered": 0}       # launches charged, by kind
+        self.filling = False                                # the Evolver's own fill: the reserve does not hold
         self.skill, self.claude, self.state = skill, claude, state
         self.registry: dict = state.setdefault("registry", {})
         self.batch: dict[str, dict] = {}            # the step's batch: task id -> its last result (current skill)
@@ -270,10 +275,19 @@ class Harness:
                              "tasks": original},
                 "registered": registered, "retired": [{"id": r["id"], "name": r["name"]} for r in retired]}
 
+    def left(self) -> dict:
+        """What the step still has to launch: in all, and of it what originals may take and what is reserved for
+        registered tasks."""
+        with self.lock:
+            total = self.cap - self.used
+            probes = min(total, max(0, self.reserve - self.kinds["registered"]))
+            return {"launches_left": total, "probe_reserve_left": probes, "originals_left": total - probes}
+
     def budget(self) -> dict:
         run = self.ctx.tools.get("budget")
-        return {"launches_left": self.cap - self.used, "cap": self.cap, "used": self.used,
-                "given_back_infra": self.refunded, **({"run_budget": run().get("remaining")} if run else {})}
+        return {**self.left(), "launches_this_step": self.cap, "probe_reserve": self.reserve, "used": self.used,
+                "used_by_kind": dict(self.kinds), "given_back_infra": self.refunded,
+                **({"run_budget": run().get("remaining")} if run else {})}
 
     def read_trajectory(self, handle: str, offset: int = 0, limit: int = 20000) -> dict:
         from hermit.sandbox import read_regular
@@ -339,16 +353,43 @@ class Harness:
                     raise LookupError(f"{ident!r} is not a training task or a registered task (list_tasks)")
             except LookupError as exc:
                 answers[i] = {"index": i, "id": ident, "status": "rejected", "reason": str(exc).strip("'\"")}
+        taken = []
         with self.lock:
-            room = max(0, self.cap - self.used)
-            taken, over = valid[:room], valid[room:]
-            self.used += len(taken)
-        for i, kind, ident, _ in over:
-            answers[i] = {"index": i, "id": ident, "kind": kind, "status": "rejected",
-                          "reason": f"over the step's launch cap ({self.cap}): budget() says what is left"}
+            for i, kind, ident, version in valid:
+                left = self.left()
+                room = left["launches_left"] if kind == "registered" or self.filling else left["originals_left"]
+                if room <= 0:
+                    answers[i] = {"index": i, "id": ident, "kind": kind, "status": "rejected", "reason":
+                                  f"no launch left this step ({self.cap} in all)" if left["launches_left"] <= 0 else
+                                  f"the step's last {left['probe_reserve_left']} launches are reserved for registered "
+                                  "tasks (probes you write): register_task, then launch them"}
+                    continue
+                taken.append((i, kind, ident, version))
+                self.used += 1
+                self.kinds[kind] += 1
         if taken:
             self._run(taken, text, skill, answers)
-        return {"results": answers, "launches_left": self.cap - self.used}
+        return {"results": answers, **self.left()}
+
+    def fill(self, order: list[str]) -> list[str]:
+        """The step's launches the session left: original tasks with the current skill, the epoch's next not yet
+        run (`order`) first, then any other training task not in the step's batch; a launch whose environment failed
+        is given back and filled again. The tasks launched."""
+        launched, tried = [], set()
+        self.filling = True
+        try:
+            while self.cap - self.used > 0:
+                pool = [t for t in [*order, *sorted(self.train)]
+                        if t in self.train and t not in self.batch and t not in tried]
+                chunk = list(dict.fromkeys(pool))[:self.cap - self.used]
+                if not chunk:
+                    break
+                tried.update(chunk)
+                self.launch(task_ids=chunk, skill="current")
+                launched += chunk
+        finally:
+            self.filling = False
+        return launched
 
     def _run(self, taken: list, text: str, skill: str, answers: list) -> None:
         ctx, p = self.ctx, self.p
@@ -388,11 +429,13 @@ class Harness:
                 why = failed.get("original")
                 answer = {"status": "error", "reward": None,
                           "feedback": f"{type(why).__name__}: {why}" if why else "no result came back"}
-                self._refund()
+                self._refund("original")
+                answer["given_back"] = True
             elif unscored_cause(row) is not None:
                 answer = {"status": "infra", "reward": None,
                           "feedback": str((row.get("judge") or {}).get("feedback") or "")[-1500:]}
-                self._refund()
+                self._refund("original")
+                answer["given_back"] = True
             else:
                 answer = {"status": "ok" if row.get("status") == "ok" else "agent_error",
                           "reward": float((row.get("judge") or {}).get("score") or 0.0),
@@ -423,12 +466,14 @@ class Harness:
                 why = failed.get("registered")
                 answer = {"status": "error", "reward": None,
                           "feedback": f"{type(why).__name__}: {why}" if why else "no result came back"}
-                self._refund()
+                self._refund("registered")
+                answer["given_back"] = True
             else:
                 answer = {"status": r.get("status"), "reward": r.get("reward"),
                           "feedback": str(r.get("feedback") or "")[-3000:]}
                 if "record" not in r or r.get("status") in ("infra", "unavailable"):
-                    self._refund()                           # never ran, or its environment failed: given back
+                    self._refund("registered")               # never ran, or its environment failed: given back
+                    answer["given_back"] = True
                 record = None
                 if r.get("record"):
                     try:
@@ -449,9 +494,10 @@ class Harness:
                                             "rationale": version["spec"].get("rationale")},
                       {**answers[i], **({"record": r.get("record")} if r else {})})
 
-    def _refund(self) -> None:
+    def _refund(self, kind: str) -> None:
         with self.lock:
             self.used -= 1
+            self.kinds[kind] -= 1
             self.refunded += 1
 
     def _keep(self, record: dict, title: str, answer: dict, base: Path = Path("/")) -> str:
@@ -479,10 +525,14 @@ class Harness:
         orig = [c["result"] for c in self.calls if c["kind"] == "original"]
         mine = [c["result"] for c in self.calls if c["kind"] == "registered"]
         step = self.ctx.progress.step
-        batch = [c["result"] for c in self.calls if c["kind"] == "original" and c["skill"] == "current"]
+        charged = [c for c in self.calls if not c["result"].get("given_back")]
+        batch = sum(1 for c in charged if c["kind"] == "original" and c["skill"] == "current")
+        candidate = sum(1 for c in charged if c["kind"] == "original" and c["skill"] == "candidate")
+        probes = sum(1 for c in charged if c["kind"] == "registered")
         return {"cap": self.cap, "charged": self.used, "given_back_infra": self.refunded,
-                "rollouts": {"batch": len(batch), "candidate": len(orig) - len(batch), "registered": len(mine),
-                             "total": len(orig) + len(mine)},
+                "probe_reserve": self.reserve,
+                "rollouts": {"batch": batch, "candidate": candidate, "registered": probes,
+                             "total": batch + candidate + probes},
                 "original": {"launched": len(orig), **_tally(orig)},
                 "registered": {"launched": len(mine), **_tally(mine)},
                 "registry": {"registered": sorted(v["id"] for e in self.registry.values() for v in e["versions"]
@@ -733,7 +783,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                                    meta_skill_context=meta).get("edits", [])[:max(0, lr - 1)] if lr > 1 else []
         old = learned.MARK.search(skill)
         mark = {"op": "replace", "target": learned.mark_line(learned.marked(skill)),
-                "content": learned.mark_line(toolset)} if old else {"op": "append", "content": learned.mark_line(toolset)}
+                "content": learned.mark_line(toolset)} if old else \
+            {"op": "append", "content": learned.mark_line(toolset)}
         return {"reasoning": (patch or {}).get("reasoning", "tool changes"), "edits": [*text, mark]}
 
     # ---------- the session ----------
@@ -761,18 +812,39 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         training = ctx.tools["training_tasks"](tests=bool(p.get("expose_train_tests", False)))
         size = int(training.get("step_size") or len(training["tasks"]))
         seeded = self._batch_ids(ctx)                      # a batch the Trainer ran before the step (seed_batch)
-        cap = int(p["max_launches_per_step"]) if p.get("max_launches_per_step") is not None else size
-        cap = max(0, cap - len(seeded))                    # every rollout of the step counts: at most the batch
+        # SkillOpt's batch this step: data.step_size, or what the split has left for the epoch's last step
+        k = sum(1 for h in st["history"] if h.get("epoch") == ctx.progress.epoch)
+        batch = min(size, max(0, len(training["tasks"]) - k * size)) or size
+        cap = int(p["max_launches_per_step"]) if p.get("max_launches_per_step") is not None else batch
+        cap = max(0, cap - len(seeded))                    # every rollout of the step counts: exactly the batch
+        reserve = p.get("min_probe_launches", "auto")
+        reserve = (2 if cap >= 6 else 0) if reserve in (None, "auto") else int(reserve)
         records = [json.loads(f.read_text()) for f in
                    sorted(ctx.workspace.learning_material.glob("step_*/tasks/*.json"))]
         state["claude"] = bool(state.get("claude")) or any(claude_actor(r) for r in records)
         meta = st["meta"].get(str(ctx.progress.epoch - 1), "") if p.get("use_meta_skill", True) else ""
         self._evidence(ctx, st, root, meta, state["claude"])
-        harness = Harness(self, ctx, root, training, cap, skill, state["claude"], state)
+        harness = Harness(self, ctx, root, training, cap, skill, state["claude"], state, reserve)
         prompt = self._prompt(ctx, st, root, harness, len(training["tasks"]), training.get("kind"), size, seeded)
         (ctx.workspace.output / "learner_prompt.md").write_text(prompt)
-        result = self._session(ctx, root, prompt, harness.tools(), Path(training["view"]))
-        self._usage += list(result.usage or [])
+        result, usage, reprompts = self._session(ctx, root, prompt, harness.tools(), Path(training["view"]),
+                                                 again=lambda: self._again(harness))
+        self._usage += usage
+        # what the session left of the step's launches: original tasks with the current skill (the epoch's next)
+        unspent = harness.left()["probe_reserve_left"]
+        filled = harness.fill(list(ctx.progress.remaining)) if harness.left()["launches_left"] > 0 else []
+        warnings = []
+        if filled:
+            warnings.append(f"the session left {len(filled)} of the step's {cap} launches: filled with original "
+                            f"tasks ({', '.join(filled[:10])})")
+        if unspent:
+            warnings.append(f"probe reserve unspent: {unspent} of {harness.reserve} launches reserved for registered "
+                            "tasks were filled with original tasks")
+        if harness.left()["launches_left"] > 0:
+            warnings.append(f"{harness.left()['launches_left']} launches could not be filled (no training task left "
+                            "to run)")
+        for w in warnings:
+            print(f"WARNING skillopt_explore step {ctx.progress.step}: {w}", file=sys.stderr, flush=True)
         said = read_regular(root / "report.md", limit=200_000)
         if said:
             (ctx.workspace.output / "learner_report.md").write_text(said)
@@ -781,7 +853,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
             notes.write_text(kept)
         patch, problems = self.read_edits(root)
         self._tooled = self.tool_candidate(ctx, root, skill) if self.tools_on else None
-        summary = {**harness.summary(), "step_size": size, "seeded": seeded,
+        summary = {**harness.summary(), "step_size": size, "seeded": seeded, "reprompts": len(reprompts),
+                   "filled": filled, "probe_shortfall": unspent, **({"warnings": warnings} if warnings else {}),
                    **({"tools": {k: self._tooled[k] for k in ("changes", "problems", "digest", "tools")}}
                       if self._tooled is not None else {}),
                    "remaining_at_start": len(ctx.progress.remaining),
@@ -791,11 +864,12 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                    **({"edit_problems": problems[:10]} if problems else {}),
                    "train_order": [t["id"] for t in training["tasks"]]}
         summary["rollouts"]["seeded"] = len(seeded)
+        summary["rollouts"]["filled"] = len([f for f in filled if f in harness.batch])
         if patch is not None:
             (ctx.workspace.output / "learner_edits.json").write_text(json.dumps(patch, ensure_ascii=False, indent=1))
         return patch, summary
 
-    def _session(self, ctx, root: Path, prompt: str, tools: list, view: Path):
+    def _session(self, ctx, root: Path, prompt: str, tools: list, view: Path, again=None):
         """One learner CLI session in its own view of the run's sandbox: /w is `root` (writable), /w/train the
         training view and /w/task-info the task description (read-only, bound at /train and /task-info); nothing
         else of the run (no validation, no state, no material, no logs)."""
@@ -826,20 +900,49 @@ class SkillOptExploreEvolver(SkillOptEvolver):
             if ctx.workspace.task_info.is_dir():
                 shutil.copytree(ctx.workspace.task_info, root / "task-info", dirs_exist_ok=True)
             environment = placed(root, ctx.sandbox)
+        usage, prompts = [], []
         try:
             result = self._cli(backend, settings, prompt, environment, tools)
+            usage += list(result.usage or [])
+            # The session ended: `again` says what it still has to do (its launches), told in the same session
+            for _ in range(int(p.get("max_reprompts", 3) or 0) if again is not None else 0):
+                if result.extra.get("login_failed") or (ctx.cancel is not None and ctx.cancel.is_set()):
+                    break
+                message = again()
+                if not message:
+                    break
+                prompts.append(message)
+                result = self._cli(backend, settings, message, environment, tools, session=result.session)
+                usage += list(result.usage or [])
         finally:
             if box is not None:
                 box.close()
         if result.extra.get("login_failed"):
             raise LoginFailed(f"learner {backend}: {result.extra.get('failure')}")
-        return result
+        return result, usage, prompts
 
     @staticmethod
-    def _cli(backend: str, settings: dict, prompt: str, environment, tools: list):
-        """The learner's CLI (a Base Agent, hermit.agent.base) run once with the harness as its MCP tools."""
+    def _again(harness: "Harness") -> str | None:
+        """What the session is told when it ended with launches left; None when none is."""
+        left = harness.left()
+        if left["launches_left"] <= 0:
+            return None
+        probes = left["probe_reserve_left"]
+        return (f"This step is not done: {left['launches_left']} of its {harness.cap} launches remain"
+                + (f", {probes} of them reserved for registered tasks (probes)" if probes else "") + ". A step "
+                "launches exactly its number of tasks; your edits are read only once they are all launched. "
+                + ("Register probe tasks for your open hypotheses (register_task) and launch them, " if probes else "")
+                + "launch the rest (original tasks with the current skill, more probes, or candidate tests: budget() "
+                "says what is left), update notes.md, edits.json"
+                + " and tool_edits.json" * bool(getattr(harness.evolver, "tools_on", False))
+                + " and report.md, then finish.")
+
+    @staticmethod
+    def _cli(backend: str, settings: dict, prompt: str, environment, tools: list, session: str | None = None):
+        """The learner's CLI (a Base Agent, hermit.agent.base) run once with the harness as its MCP tools; with
+        `session`, that session resumed."""
         from hermit.agent.base.interface import make
-        return make(backend, settings).run(prompt, environment=environment, tools=tools)
+        return make(backend, settings).run(prompt, environment=environment, tools=tools, session=session)
 
     @staticmethod
     def read_edits(root: Path) -> tuple[dict | None, list[str]]:
@@ -930,7 +1033,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         values = {"step": ctx.progress.step, "epoch": ctx.progress.epoch,
                   "epoch_end": " (the last of its epoch)" if ctx.progress.is_epoch_end else "",
                   "skill": f"skill/{Path(p.get('file', 'ADAPTER.md')).name}", "cap": harness.cap,
-                  "edit_budget": lr, "n_train": n_train, "step_size": size,
+                  "edit_budget": lr, "n_train": n_train, "step_size": size, "probe_reserve": harness.reserve,
+                  "originals": harness.cap - harness.reserve,
                   "remaining": ", ".join(ctx.progress.remaining) or "(none: every training task has run this epoch)",
                   "tools": TOOLS_TEXT if self.tools_on else "",
                   "seeded": (f"This step's batch already holds {len(seeded)} tasks the Trainer ran first "

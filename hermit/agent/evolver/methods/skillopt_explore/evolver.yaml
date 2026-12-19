@@ -20,8 +20,13 @@ params:
   prompt: EXPLORE.md          # the step's prompt (placeholders filled per step)
   session_timeout_s: 3600     # one session's time; null: the Trainer's call_timeout_min only
   # the harness
-  max_launches_per_step: null # rollouts a step, every launch counted (the step's batch, candidate runs, registered
-                              # tasks); null: data.step_size, so a step runs no more than SkillOpt's batch
+  max_launches_per_step: null # the launches of a step, exactly (the step's batch, candidate runs and registered
+                              # tasks together); null: SkillOpt's batch that step (data.step_size, the epoch's last
+                              # step what the split has left), SkillOpt's rollouts a step
+  min_probe_launches: auto    # of them reserved for registered tasks (probes); auto: 2 when a step launches 6 or
+                              # more, else 0; 0: no reserve
+  max_reprompts: 3            # the session told, in the same session, what it left of its launches, at most this
+                              # often; then the Evolver fills the rest with the epoch's next original tasks
   seed_batch: false           # true: the run's first step starts from SkillOpt's fixed batch (counted in the cap)
   fallback_batch: true        # the session ran no batch: the epoch's next data.step_size tasks are; it handed back no
                               # usable edit: SkillOpt's own reflection on the step's batch

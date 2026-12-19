@@ -28,21 +28,26 @@ PARAMS = {"analyst_workers": 2, "minibatch_size": 2, "merge_batch_size": 2, "slo
           "total_steps": 4, "backend": "opencode", "web_search": False}
 
 
-def session(script):
-    """A stand-in for the learner's CLI: `script(tools, root, prompt, step)` drives the harness's tools."""
+def session(script, again=None):
+    """A stand-in for the learner's CLI: `script(tools, root, prompt, step)` drives the harness's tools; when the
+    Evolver tells the session, in the same session, what it left, `again(tools, root, prompt)` (default: nothing)."""
     calls = []
 
-    def cli(backend, settings, prompt, environment, tools):
+    def cli(backend, settings, prompt, environment, tools, session=None):
         root = Path(environment.workspace)
-        step = int(re.search(r"This is step (\d+)", prompt).group(1))
-        calls.append({"prompt": prompt, "root": root})
+        calls.append({"prompt": prompt, "root": root, "resumed": session})
         try:
-            _never_hidden(root, prompt)
-            script({t.name: t for t in tools}, root, prompt, step)
+            if session is None:
+                step = int(re.search(r"This is step (\d+)", prompt).group(1))
+                _never_hidden(root, prompt)
+                script({t.name: t for t in tools}, root, prompt, step)
+            elif again is not None:
+                again({t.name: t for t in tools}, root, prompt)
         except Exception:                     # the Evolver records a session's failure and goes on: kept for the test
             calls.append({"error": traceback.format_exc()})
             raise
-        return SimpleNamespace(usage=[], exit_code=0, extra={}, timed_out=False, session=None, trajectory=[])
+        return SimpleNamespace(usage=[], exit_code=0, extra={}, timed_out=False, session="learner-session",
+                               trajectory=[])
     return cli, calls
 
 
@@ -158,15 +163,18 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
         rules_edit(root)
 
     summary, calls, rundir, config = run(tmp_path, monkeypatch, script)
-    assert summary["steps"] == 4 and len(calls) == 4
-    assert seen["step1"]["used"] == 3 and seen["step1"]["cap"] == 4
+    assert summary["steps"] == 4 and len([c for c in calls if c.get("resumed") is None and "prompt" in c]) == 4
+    assert seen["step1"]["used"] == 3 and seen["step1"]["launches_this_step"] == 4
+    assert seen["step1"]["launches_left"] == 1 and seen["step1"]["used_by_kind"] == {"original": 1, "registered": 2}
     state = json.loads((rundir / "workspace" / "state" / "skillopt.json").read_text())
     first = state["history"][0]
     assert first["proposal"] == "learner" and first["action"] in ("accept_new_best", "accept")
-    assert first["explore"]["original"]["launched"] == 1 and first["explore"]["registered"]["launched"] == 2
-    assert first["explore"]["rollouts"] == {"batch": 1, "candidate": 0, "registered": 2, "total": 3, "seeded": 0}
+    # the session left one launch: told so in the same session, then filled with an original task
+    assert first["explore"]["reprompts"] == 3 and len(first["explore"]["filled"]) == 1
+    assert first["explore"]["original"]["launched"] == 2 and first["explore"]["registered"]["launched"] == 2
+    assert first["explore"]["rollouts"] == {"batch": 2, "candidate": 0, "registered": 2, "total": 4, "seeded": 0,
+                                            "filled": 1}
     assert first["explore"]["registry"]["registered"] == ["probe:rule-probe@v1"]
-    assert first["rollout_hard"] == 0.0                       # SkillOpt's step read the learner's batch: t00
     assert "selection_hard" in first                          # SkillOpt's validation gate ran on the learner's edit
     registry = state["explore"]["registry"]["rule-probe"]
     assert [v["id"] for v in registry["versions"]] == ["probe:rule-probe@v1", "probe:rule-probe@v2"]
@@ -178,19 +186,20 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
     assert record["scored"] is False and record["input"]["question"].startswith("Toy task again")
     # the step's batch is what the learner launched with the current skill: its rollouts, its material, its coverage
     steps = [json.loads(l) for l in (rundir / "steps.jsonl").read_text().splitlines()]
-    assert steps[0]["tasks"] == ["t00"] and list(steps[0]["rollout"]["scores"]) == ["t00"]
-    assert steps[0]["batch"] == "launched" and steps[0]["coverage"] == {"epoch_tasks_run": 1, "training_tasks": 8,
-                                                                         "step_batch": 1}
+    batch = sorted(["t00", *first["explore"]["filled"]])
+    assert sorted(steps[0]["tasks"]) == batch and sorted(steps[0]["rollout"]["scores"]) == batch
+    assert steps[0]["batch"] == "launched" and steps[0]["coverage"] == {"epoch_tasks_run": 2, "training_tasks": 8,
+                                                                         "step_batch": 2}
     assert all(len(s["tasks"]) <= 4 and set(s["rollout"]["scores"]) <= set(TRAIN) for s in steps)
     index = [json.loads(l) for l in (rundir / "learning_material" / "index.jsonl").read_text().splitlines()]
-    assert [i["step"] for i in index] == [1, 2, 3, 4] and index[0]["tasks"] == 1
+    assert [i["step"] for i in index] == [1, 2, 3, 4] and index[0]["tasks"] == 2
     material = {f.stem for f in (rundir / "learning_material").rglob("tasks/*.json")}
     assert material <= set(TRAIN)
     for entry in state["cache"].values():
         assert set(entry["tasks"]) <= {f"t{i:02d}" for i in range(8, 12)}
     assert json.loads((rundir / "step_0001" / "step_result.json").read_text())["extra"]["launches"]["cap"] == 4
     launches = (rundir / "step_0001" / "output" / "launches.jsonl").read_text().splitlines()
-    assert len(launches) == 3 and all(json.loads(l)["step"] == 1 for l in launches)
+    assert len(launches) == 4 and all(json.loads(l)["step"] == 1 for l in launches)
     tools_log = (rundir / "tools.jsonl").read_text()
     assert '"tool": "launch"' in tools_log and '"tool": "register_task"' in tools_log
     assert '"tool": "run_written_tasks"' in tools_log and '"tool": "run_batch"' in tools_log
@@ -220,7 +229,7 @@ def test_seed_batch_runs_skillopts_batch_before_the_first_step_only(tmp_path, mo
         if step == 1:
             assert "already holds 4 tasks" in prompt
             out = tools["launch"](task_ids=["t04"])
-            assert out["results"][0]["status"] == "rejected" and "cap" in out["results"][0]["reason"]
+            assert out["results"][0]["status"] == "rejected" and "no launch left" in out["results"][0]["reason"]
         rules_edit(root)
     run(tmp_path, monkeypatch, script, seed_batch=True)
     assert len(seen[1][0]) == 4 and seen[1][1] == 0
@@ -270,7 +279,7 @@ def test_the_cap_covers_both_kinds_and_check_failures_are_neither(tmp_path, monk
     assert all(r["reward"] is None for r in out["first"]["results"][:2])
     second = out["second"]["results"]
     assert second[0]["status"] == "check_failed"
-    assert second[1]["status"] == "rejected" and "cap" in second[1]["reason"]
+    assert second[1]["status"] == "rejected" and "no launch left" in second[1]["reason"]
     assert out["budget"]["launches_left"] == 0
 
 
@@ -280,16 +289,16 @@ def test_nothing_launched_runs_the_default_batch_and_no_edit_skillopts_reflectio
     state = json.loads((rundir / "workspace" / "state" / "skillopt.json").read_text())
     first = state["history"][0]
     assert first["proposal"] == "fallback_skillopt" and "n_failure_patches" in first   # SkillOpt's reflection ran
-    assert len(first["explore"]["fallback_batch"]) == 4 and first["explore"]["original"]["launched"] == 0
+    assert len(first["explore"]["filled"]) == 4 and first["explore"]["rollouts"]["filled"] == 4
     steps = [json.loads(l) for l in (rundir / "steps.jsonl").read_text().splitlines()]
-    assert sorted(steps[0]["tasks"]) == sorted(first["explore"]["fallback_batch"])
+    assert sorted(steps[0]["tasks"]) == sorted(first["explore"]["filled"])
     assert sorted(steps[0]["tasks"] + steps[1]["tasks"]) == TRAIN                 # the epoch's order, as SkillOpt
     (tmp_path / "off").mkdir()
     _, _, rundir, _ = run(tmp_path / "off", monkeypatch, lambda tools, root, prompt, step: None, fallback_batch=False)
     state = json.loads((rundir / "workspace" / "state" / "skillopt.json").read_text())
-    assert state["history"][0]["action"] == "skip_unscored"               # no batch, nothing to reflect on
+    assert state["history"][0]["proposal"] == "none" and state["history"][0]["action"] == "skip_no_patches"
     steps = [json.loads(l) for l in (rundir / "steps.jsonl").read_text().splitlines()]
-    assert all(s["tasks"] == [] for s in steps)
+    assert all(len(s["tasks"]) == 4 for s in steps)                      # the batch is filled all the same
 
 
 # ---------- the written task itself (hermit.trainer.probes) ----------
@@ -558,3 +567,76 @@ def test_a_tool_less_template_is_left_as_it_was(tmp_path, monkeypatch):
     assert "hermit-tools" not in (rundir / "checkout" / "ADAPTER.md").read_text()
     assert not (rundir / "checkout" / "tools").exists()
     assert (rundir / "checkout" / "exports.yaml").read_text() == (TEMPLATE / "exports.yaml").read_text()
+
+
+# ---------- exactly the step's launches, a reserve for probes ----------
+
+def _harness(tmp_path, rows: dict, cap: int, reserve: int, ids=("t00", "t01", "t02", "t03", "t04", "t05", "t06")):
+    from hermit.agent.evolver.base import Progress
+    from hermit.agent.evolver.methods.skillopt_explore.evolver import Harness
+    (tmp_path / "adapter").mkdir()
+    (tmp_path / "adapter" / "ADAPTER.md").write_text("skill\n")
+    for d in ("scratch", "output", "root"):
+        (tmp_path / d).mkdir()
+    ran = []
+
+    def run_batch(task_ids):
+        ran.append(list(task_ids))
+        return {"results": [rows.get(t) or {"id": t, "status": "ok", "judge": {"score": 1.0, "feedback": "ok"}}
+                            for t in task_ids]}
+    ctx = SimpleNamespace(tools={"run_batch": run_batch}, params={"file": "ADAPTER.md"}, cancel=None,
+                          progress=Progress(1, 1, False),
+                          workspace=SimpleNamespace(scratch=tmp_path / "scratch", output=tmp_path / "output",
+                                                    adapter=tmp_path / "adapter",
+                                                    learning_material=tmp_path / "material"))
+    harness = Harness(SkillOptExploreEvolver(), ctx, tmp_path / "root",
+                      {"tasks": [{"id": t} for t in ids], "kind": "local"}, cap, "skill\n", False, {}, reserve)
+    return harness, ran
+
+
+def test_the_probe_reserve_holds_originals_back(tmp_path):
+    harness, _ = _harness(tmp_path, {}, cap=6, reserve=2)
+    assert harness.budget()["originals_left"] == 4 and harness.budget()["probe_reserve_left"] == 2
+    out = harness.launch(task_ids=["t00", "t01", "t02", "t03", "t04"])
+    assert [r["status"] for r in out["results"]] == ["ok"] * 4 + ["rejected"]
+    assert "reserved for registered tasks" in out["results"][4]["reason"]
+    assert out == {**out, "launches_left": 2, "originals_left": 0, "probe_reserve_left": 2}
+    assert SkillOptExploreEvolver._again(harness).startswith("This step is not done: 2 of its 6 launches remain, 2 of")
+
+
+def test_refunded_launches_are_launched_again_when_the_step_is_filled(tmp_path):
+    infra = {"id": "t02", "status": "judge_error", "judge": {"score": 0.0, "feedback": "infra"},
+             "unscored": "harbor_failed"}
+    harness, ran = _harness(tmp_path, {"t02": infra}, cap=4, reserve=2)
+    harness.launch(task_ids=["t00"])
+    filled = harness.fill(["t01", "t02", "t03"])
+    assert ran == [["t00"], ["t01", "t02", "t03"], ["t04"]]           # t02's slot launched again, with t04
+    assert filled == ["t01", "t02", "t03", "t04"] and harness.left()["launches_left"] == 0
+    summary = harness.summary()
+    assert summary["rollouts"] == {"batch": 4, "candidate": 0, "registered": 0, "total": 4}
+    assert summary["given_back_infra"] == 1
+
+
+def test_a_session_that_stops_early_is_told_what_is_left_then_the_step_is_filled(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    told = []
+
+    def again(tools, root, prompt):
+        told.append(prompt)
+        if len(told) == 1:                                    # it goes on once: one more original
+            tools["launch"](task_ids=["t01"])
+    cli, calls = session(lambda tools, root, prompt, step: tools["launch"](task_ids=["t00"]), again)
+    monkeypatch.setattr(SkillOptExploreEvolver, "_cli", staticmethod(cli))
+    config = make_run(tmp_path, "skillopt_explore", {**PARAMS, "min_probe_launches": 1, "max_reprompts": 2})
+    trainer = Trainer(config, log=lambda *_: None)
+    trainer.llm = ScriptedModel()
+    trainer.train()
+    assert not [c for c in calls if "error" in c]
+    assert told[0].startswith("This step is not done: 3 of its 4 launches remain, 1 of them reserved for registered")
+    assert all(c["resumed"] == "learner-session" for c in calls if c.get("prompt", "").startswith("This step"))
+    state = json.loads((tmp_path / "runs" / "skillopt_explore-toy" / "workspace" / "state" / "skillopt.json").read_text())
+    first = state["history"][0]["explore"]
+    assert first["reprompts"] == 2 and len(first["filled"]) == 2 and first["probe_shortfall"] == 1
+    assert any("probe reserve unspent" in w for w in first["warnings"])
+    for h in state["history"]:                               # exactly the step's launches, every step
+        assert h["explore"]["rollouts"]["total"] == 4 and h["explore"]["charged"] == 4

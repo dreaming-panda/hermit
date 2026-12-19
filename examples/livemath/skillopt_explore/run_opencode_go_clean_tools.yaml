@@ -39,7 +39,9 @@ evolver:
     effort: medium
     web_search: false
     session_timeout_s: 3600
-    max_launches_per_step: null                  # data.step_size (40): every rollout of a step, SkillOpt's count
+    max_launches_per_step: null                  # exactly SkillOpt's batch a step (40, then 29)
+    min_probe_launches: 4                        # of them the learner's own probes, at least
+    max_reprompts: 3                             # a session that stops early is told what is left
     seed_batch: false                            # the first step's batch is the learner's too
     fallback_batch: true                         # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false

@@ -3,8 +3,8 @@
 # DeepSeek V4.1 Flash on OpenCode Go acting and learning), with each step's reflection done by an experimenting learner:
 # an OpenCode session that reads the training tasks (instructions and environment files, never their tests), keeps a
 # registry of tasks it writes (a training task's environment, a new instruction, files, its own check run as the
-# task's verifier: evidence only, never scored), launches up to 40 original and registered tasks a step in their Modal
-# sandboxes (its launches of original tasks with the current skill are the step's batch: nothing is run before the
+# task's verifier: evidence only, never scored), launches exactly SkillOpt's batch (24) of original and registered
+# tasks a step in their Modal sandboxes (at least 4 of them its own probes; its launches of original tasks with the current skill are the step's batch: nothing is run before the
 # step), then writes SkillOpt's patch, which SkillOpt's learning rate, gate and slow update take as before.
 #
 #   python -m hermit.harbor.dataset prepare examples/workbuddy/code_closed/benchmark.yaml
@@ -40,7 +40,9 @@ evolver:
     effort: medium
     web_search: false
     session_timeout_s: 3600
-    max_launches_per_step: null        # data.step_size (40; 24 tasks): every rollout of a step, SkillOpt's count
+    max_launches_per_step: null        # exactly SkillOpt's batch a step (the 24 training tasks)
+    min_probe_launches: 4              # of them the learner's own probes, at least
+    max_reprompts: 3                   # a session that stops early is told what is left
     seed_batch: false                  # the first step's batch is the learner's too
     fallback_batch: true               # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false          # the training tasks' tests stay hidden from the learner

@@ -172,7 +172,12 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   workspace. With it, `skillopt_explore` also adds, updates and removes tools (`tool_edits.json`, `check_tools`: schemas,
   static rules, an import and a sample call in a sandbox), a step's tool changes one edit of its learning rate, carried
   with their skill through the gate, the slow update and finalize. Config:
-  `examples/livemath/skillopt_explore/run_opencode_go_clean_tools.yaml`. Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
+  `examples/livemath/skillopt_explore/run_opencode_go_clean_tools.yaml`.
+- `skillopt_explore` launches exactly `data.step_size` tasks a step (`max_launches_per_step`), a reserve of them for
+  the learner's own probes (`min_probe_launches`, `auto`: 2 from 6 launches); a session that stops early is told what
+  it left in the same session (`max_reprompts`), and what it still leaves is filled with the epoch's next original
+  tasks, an unspent probe reserve recorded as `probe_shortfall`. Its prompt asks for a probe per open failure
+  hypothesis, launched before any candidate test. Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
   `examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml`.
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format
