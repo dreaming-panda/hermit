@@ -187,6 +187,34 @@ def test_skillopt_retries_a_cut_off_reply_with_more_room():
     assert text == '{"a": 1}' and asked == [100, 200]
 
 
+@pytest.mark.parametrize("extra, shown", [
+    ({"backend": "opencode", "model": "deepseek-v4.1-flash"}, True),
+    ({}, True),
+    ({"backend": "claude", "model": "haiku"}, False),
+    ({"backend": "opencode", "model": "anthropic/claude-haiku-5.5"}, False),
+    ({"backend": "litellm", "model": "Anthropic/Sonnet"}, False),
+])
+def test_gepa_trajectories_keep_reasoning_unless_told_or_the_agent_is_claude(tmp_path, extra, shown):
+    """trace_reasoning: the host stream's reasoning steps in GEPA's reflection trajectories by default, none with
+    reasoning=False, and never a Claude agent's (its pipeline's backend or model naming claude or anthropic)."""
+    from hermit.agent.base import trajectory
+    from hermit.agent.evolver.loader import find, load_class
+    import shutil
+    import sys
+    module = sys.modules[load_class(find("gepa")).__module__]
+    log = tmp_path / "log"
+    log.mkdir()
+    shutil.copy(Path(__file__).resolve().parents[2] / "fixtures" / "opencode" / "success.jsonl",
+                log / trajectory.OPENCODE_STREAM)
+    record = {"trajectory": "log", "pipeline_extra": extra}
+    assert module.claude_actor(record) is not shown
+    default, without = module.trajectory_text(record, tmp_path), module.trajectory_text(record, tmp_path, False)
+    assert ("[reasoning] The work is done." in default) is shown
+    assert "[reasoning]" not in without
+    for text in (default, without):                                     # the rest of the run either way
+        assert "[assistant] the answer" in text and "[file change]" in text
+
+
 def test_run_agent_names_logs_of_training_tasks_only(tmp_path):
     config = make_run(tmp_path, "gepa", {})
     (tmp_path / "pipeline.py").write_text(PIPELINE.replace(
