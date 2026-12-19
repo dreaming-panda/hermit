@@ -37,6 +37,9 @@ from hermit.agent.evolver.dependencies import missing_dependency
 from hermit.common import unscored_cause
 
 
+STOPPED = object()      # _proposal's answer when the Trainer stopped the call during it
+
+
 def task_text(task: dict) -> str:
     fields = {k: v for k, v in task.items() if k not in ("id", "task_id")}
     if len(fields) == 1:
@@ -259,15 +262,12 @@ class SkillOptEvolver(Evolver):
             raise missing_dependency("skillopt", "SkillOpt", "skillopt") from None
 
     def step(self, ctx: StepContext) -> StepResult:
-        from skillopt.engine.trainer import _extract_failure_patterns, _format_step_buffer, _normalise_patches
+        from skillopt.engine.trainer import _extract_failure_patterns
         from skillopt.evaluation.gate import GateResult
-        from skillopt.gradient.aggregate import merge_patches
-        from skillopt.gradient.reflect import run_minibatch_reflect
         from skillopt.optimizer.clip import rank_and_select
         from skillopt.optimizer.scheduler import build_scheduler
         from skillopt.optimizer.skill import apply_patch_with_report
         from skillopt.optimizer.update_modes import get_payload_items, short_item_summary
-        from skillopt.prompts import load_prompt
         from skillopt.utils import compute_score
 
         p = ctx.params
@@ -323,26 +323,14 @@ class SkillOptEvolver(Evolver):
                                  *(paper_view(*view) if p.get("trajectory_view") == "paper" else view),
                                  codex_summary=codex_trace(r, current))
             rec["rollout_hard"], rec["rollout_soft"] = compute_score(results)
-            # 2. reflect
-            env = p.get("prompt_env") or None
-            raw = run_minibatch_reflect(
-                results=results, skill_content=skill, prediction_dir=str(scratch / "predictions"),
-                patches_dir=str(out / "patches"), workers=int(p["analyst_workers"]),
-                failure_only=bool(p["failure_only"]), minibatch_size=int(p["minibatch_size"]),
-                edit_budget=int(p["learning_rate"]), random_seed=int(p["seed"]) + n,
-                error_system=load_prompt("analyst_error", env=env), success_system=load_prompt("analyst_success", env=env),
-                step_buffer_context=_format_step_buffer(st["buffer"]), meta_skill_context=meta, update_mode="patch")
-            failure, success_patches = _normalise_patches(raw, update_mode="patch")
-            rec.update(n_failure_patches=len(failure), n_success_patches=len(success_patches))
-            if ctx.cancel is not None and ctx.cancel.is_set():
+            # 2. reflect and 3. merge (_proposal: a subclass may gather the step's evidence and propose otherwise)
+            merged = self._proposal(ctx, st, skill, records, results, meta, rec)
+            if merged is STOPPED:
                 return StepResult("failed", "stopped by the Trainer")
-            if not failure and not success_patches:
+            if merged is None:
                 rec["action"] = "skip_no_patches"
             else:
-                # 3. merge, 4. select under the learning rate, 5. apply
-                merged = merge_patches(skill, failure, success_patches, batch_size=int(p["merge_batch_size"]),
-                                       verbose=False, workers=int(p["analyst_workers"]), update_mode="patch",
-                                       meta_skill_context=meta)
+                # 4. select under the learning rate, 5. apply
                 st["lr_steps"] += 1
                 total = int(p.get("total_steps") or 0)
                 lr = build_scheduler(mode=p["lr_scheduler"] if total else "constant", max_lr=int(p["learning_rate"]),
@@ -395,6 +383,34 @@ class SkillOptEvolver(Evolver):
             if ctx.progress.is_epoch_end:
                 skill = self._end_epoch(ctx, skill, st, rec)
         return self._done(ctx, st, rec, skill, name, out)
+
+    def _proposal(self, ctx, st: dict, skill: str, records: list, results: list, meta: str, rec: dict):
+        """The step's merged patch (SkillOpt's patch dict) from its rollouts: SkillOpt's minibatch reflection on
+        failures and successes, then its hierarchical merge; None when the analysts proposed no patch, STOPPED when
+        the Trainer stopped the call meanwhile."""
+        from skillopt.engine.trainer import _format_step_buffer, _normalise_patches
+        from skillopt.gradient.aggregate import merge_patches
+        from skillopt.gradient.reflect import run_minibatch_reflect
+        from skillopt.prompts import load_prompt
+
+        p, n, out, scratch = ctx.params, ctx.progress.step, ctx.workspace.output, ctx.workspace.scratch
+        env = p.get("prompt_env") or None
+        raw = run_minibatch_reflect(
+            results=results, skill_content=skill, prediction_dir=str(scratch / "predictions"),
+            patches_dir=str(out / "patches"), workers=int(p["analyst_workers"]),
+            failure_only=bool(p["failure_only"]), minibatch_size=int(p["minibatch_size"]),
+            edit_budget=int(p["learning_rate"]), random_seed=int(p["seed"]) + n,
+            error_system=load_prompt("analyst_error", env=env), success_system=load_prompt("analyst_success", env=env),
+            step_buffer_context=_format_step_buffer(st["buffer"]), meta_skill_context=meta, update_mode="patch")
+        failure, success_patches = _normalise_patches(raw, update_mode="patch")
+        rec.update(n_failure_patches=len(failure), n_success_patches=len(success_patches))
+        if ctx.cancel is not None and ctx.cancel.is_set():
+            return STOPPED
+        if not failure and not success_patches:
+            return None
+        return merge_patches(skill, failure, success_patches, batch_size=int(p["merge_batch_size"]),
+                             verbose=False, workers=int(p["analyst_workers"]), update_mode="patch",
+                             meta_skill_context=meta)
 
     def _done(self, ctx, st: dict, rec: dict, skill: str, name: str, out: Path) -> StepResult:
         """The step's end: the skill handed back, the state and its record kept, the report written."""
