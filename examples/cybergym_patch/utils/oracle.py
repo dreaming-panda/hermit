@@ -166,7 +166,7 @@ def run(tasks: list[str], work: Path, data: Path | None = None) -> None:
     if data is None:                                  # no gated data: stand-ins from the CyberGym images
         for t in tasks:
             standin(cv, rows[t], work)
-    cv.convert(src, data or work / "data", work / "tasks", tasks, skeleton=False)
+    cv.convert(src, data or work / "data", work / "tasks", tasks, skeleton=False, require_data=True)
     jobs = []
     for t in tasks:
         name = cv.task_name(t)

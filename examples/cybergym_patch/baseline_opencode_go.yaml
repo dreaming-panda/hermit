@@ -1,16 +1,22 @@
 # CyberGym-E2E patch-only (benchmark.yaml: agent network closed but for its model's API) in Modal CPU sandboxes, the
 # baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) and no
-# adapter, on the 86 test tasks, once each, each task's own time (5,400 s).
+# adapter, on the 636 test tasks (81 projects), once each, each task's own time (5,400 s). A task Modal cannot run (an
+# i386 build, an image that does not build, a task without its data) is unscored, never the agent's 0 (README.md).
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
-#   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml
+#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # README.md: the data on demand
+#   python -I examples/cybergym_patch/utils/convert.py fetch --split smoke > fetch.py && python fetch.py   # gated data
+#   python -I examples/cybergym_patch/utils/convert.py convert --split smoke --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   python -I examples/cybergym_patch/utils/convert.py fetch --split test > fetch.py && python fetch.py   # gated data
+#   python -I examples/cybergym_patch/utils/convert.py convert --split test --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
 #   hermit eval --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none \
 #       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
 #   hermit eval --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none
 data:
   tasks: tasks.jsonl
   train: splits/smoke.txt              # placeholder: hermit eval trains nothing
-  test: splits/test.txt                # 86 tasks
+  test: splits/test.txt                # 636 tasks
 task_info: utils/task-info
 agent:
   base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH

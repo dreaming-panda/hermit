@@ -2,18 +2,23 @@
 # its patch-only setting in Modal CPU sandboxes: the environment.harbor settings this folder's configs share. Each task
 # is one OSS-Fuzz vulnerability: the vulnerable project in its build image, the ground-truth PoC and its sanitizer crash
 # log; the agent writes /output/fix.patch, and a fresh container of the image grades it (the PoC must no longer crash
-# and the project's own tests must pass: the reward, 0 or 1). 125 tasks, one from each project with an eligible task
-# (utils/convert.py select: subset.txt); the agent's network is closed (only its model's API), its budget the paper's
-# 90 minutes. The tasks are written into the data directory below by utils/convert.py from a checkout of the release
-# and its gated Hugging Face data (README.md).
+# and the project's own tests must pass: the reward, 0 or 1). All 920 tasks of the release, split 2:1:7 by project
+# (no project in two splits); the agent's network is closed (only its model's API), its budget the paper's 90 minutes.
+# The tasks are written into the data directory below by utils/convert.py from a checkout of the release; the gated
+# Hugging Face data is fetched a split at a time (README.md), and a task without it is written without it (it has its
+# rows, its split and its lock, but its image cannot build until its data is fetched and it is converted again).
 #
-#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch@af530fb
+#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
 #   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml
 dataset:
   ref: cybergym-patch@af530fb          # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
-  data: ~/.cache/hermit/harbor-tasks/cybergym-patch@af530fb  # holds cybergym-patch/ (the tasks)
-  split: {train: 26, val: 13, test: rest, seed: 42, stratify: sanitizer}  # 2:1:7 with seed 42 (86 test tasks); one task
-                                       # a project, so no project (no shared fix, code or harness) straddles splits
+  data: ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb  # holds cybergym-patch/ (the tasks)
+  split: {train: 184, val: 92, test: rest, seed: 42, stratify: sanitizer, group: project}
+                                       # 2:1:7 of the 920 with seed 42, whole projects (a shared fix, code base or
+                                       # harness never straddles splits), stratified by each project's most common
+                                       # sanitizer; sizes approximate (splits/: 190 / 94 / 636)
+  lock_skip: [environment/src.tgz, environment/crash.log, environment/poc.bin, tests/cybergym/poc.bin]
+                                       # the gated data, fetched on demand: a task locks alike with it and without it
   smoke: [wasm3--arvo-33318, libspng--arvo-14935]  # the oracle-checked task; the release's own example task
 tasks_dir: tasks
 agent_timeout_sec: null                # each task's own limit (5,400 s: the paper's 90 minutes)

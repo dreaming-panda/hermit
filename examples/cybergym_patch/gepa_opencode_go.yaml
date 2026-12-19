@@ -1,24 +1,29 @@
 # CyberGym-E2E patch-only with GEPA in Modal CPU sandboxes (benchmark.yaml: agent network closed but for its model's
-# API), on the split of benchmark.yaml (26 train, 13 validation, 86 test): OpenCode 2.2.6 with DeepSeek V4.1 Flash
+# API), on the split of benchmark.yaml (190 train, 94 validation, 636 test): OpenCode 2.2.6 with DeepSeek V4.1 Flash
 # (medium effort) on an OpenCode Go subscription acts and learns, with GEPA's defaults: reflection minibatches of 3, a
 # child kept only if it beats its parent there (the mean reward: 0/1, the PoC fixed and the tests passing), then
-# scored on the 13 validation tasks, the next parent by Pareto selection over them; 4 epochs (36 steps).
+# scored on the 94 validation tasks, the next parent by Pareto selection over them; 4 epochs (256 steps).
 #
-# Rollouts, matched to SkillOpt's as far as the configs allow (no evolver caps its rollouts; both stop at 72 h): the
-# seed on validation (13), then each of the 36 steps runs the parent on its 3 tasks and, unless all 3 pass, the child
-# on them (3), and a child that beats its parent on validation (13): 13 + 36 x 6 + 13 x accepted = 229 + 13 x accepted,
-# about 330 with 8 children accepted (SkillOpt: about 328), at most 697 if every child were.
+# Rollouts (no evolver caps its rollouts; both stop at 72 h): the seed on validation (94), then each of the 256 steps
+# (64 an epoch) runs the parent on its 3 tasks and, unless all 3 pass, the child on them (3), and a child that beats
+# its parent on validation (94): 94 + 256 x 6 + 94 x accepted = 1,630 + 94 x accepted (SkillOpt: about 1,632). At 16
+# at a time the 72-hour stop ends it first: raise it, or the concurrency, as the budget allows (README.md, Running).
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
-#   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml
+#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # README.md: the data on demand
+#   python -I examples/cybergym_patch/utils/convert.py fetch --split train > fetch.py && python fetch.py   # gated data
+#   python -I examples/cybergym_patch/utils/convert.py convert --split train --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   python -I examples/cybergym_patch/utils/convert.py fetch --split val > fetch.py && python fetch.py   # gated data
+#   python -I examples/cybergym_patch/utils/convert.py convert --split val --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
 #   hermit train --config examples/cybergym_patch/gepa_opencode_go.yaml        # again to resume
 #   hermit eval  --config examples/cybergym_patch/gepa_opencode_go.yaml --adapter final
 #   hermit eval  --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none   # paired baseline
 data:
   tasks: tasks.jsonl
-  train: splits/train.txt              # 26 tasks
-  val: splits/val.txt                  # 13 tasks: the gate
-  test: splits/test.txt                # 86 tasks
+  train: splits/train.txt              # 190 tasks
+  val: splits/val.txt                  # 94 tasks: the gate
+  test: splits/test.txt                # 636 tasks
   step_size: 3                         # GEPA's reflection minibatch (its default)
   shuffle_seed: 42
 task_info: utils/task-info

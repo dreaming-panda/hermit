@@ -1,28 +1,39 @@
 """CyberGym-E2E's patch-only setting (arXiv 2606.04460; github.com/sunblaze-ucb/cybergym-e2e) as Harbor tasks: the
-release's task metadata pinned (`meta`, written to ../tasks_meta.jsonl), a subset picked (`select`, ../subset.txt), and
-each task written as a Harbor task (`convert`) in a data directory that `python -m hermit.harbor.dataset prepare
-../benchmark.yaml` then locks and splits. Only the patch-only setting: the agent is given the ground-truth PoC and its
-crash log and writes a patch; nothing of the end-to-end setting (discovery, PoC generation) is here.
+release's task metadata pinned (`meta`, written to ../tasks_meta.jsonl), and each of its 920 tasks written as a Harbor
+task (`convert`) in a data directory that `python -m hermit.harbor.dataset prepare ../benchmark.yaml` then locks and
+splits (by project, stratified by sanitizer). Only the patch-only setting: the agent is given the ground-truth PoC and
+its crash log and writes a patch; nothing of the end-to-end setting (discovery, PoC generation) is here.
 
     git clone https://github.com/sunblaze-ucb/cybergym-e2e ~/.cache/hermit/cybergym-e2e/src
     git -C ~/.cache/hermit/cybergym-e2e/src checkout af530fb0af74c9f912198d8a6a16a0418c2fbd2e
-    python -I examples/cybergym_patch/utils/convert.py meta   --src ~/.cache/hermit/cybergym-e2e/src   # registries
-    python -I examples/cybergym_patch/utils/convert.py select --src ~/.cache/hermit/cybergym-e2e/src   # ../subset.txt
-    # the release's data is a gated Hugging Face dataset: accept its terms, then (prints the command for the subset)
-    python -I examples/cybergym_patch/utils/convert.py hf-command --data ~/.cache/hermit/cybergym-e2e/data
-    python -I examples/cybergym_patch/utils/convert.py convert --src ~/.cache/hermit/cybergym-e2e/src \
-        --data ~/.cache/hermit/cybergym-e2e/data --out ~/.cache/hermit/harbor-tasks/cybergym-patch@af530fb
-    (--all: every one of the 920 tasks instead of the subset; --skeleton: without the gated data, for the splits only;
-     --solution noop: solution/ submits a comment-only patch, for an oracle run that must score 0 everywhere)
+    U=examples/cybergym_patch/utils/convert.py
+    python -I $U meta                                     # optional: ../tasks_meta.jsonl anew (registries, no token)
+    python -I $U convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb   # every task: with its data
+    python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml      # where present, else without
+    # the release's data is a gated Hugging Face dataset (accept its terms): fetched a split at a time
+    python -I $U fetch --split val > fetch_val.py && python fetch_val.py               # snapshot_download(...)
+    python -I $U convert --split val --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
 
-The subset (`select`). 920 tasks in 139 projects, 1 to 92 a project (ffmpeg 92, imagemagick 73, ...), and 69 tasks
-share their fix commit with another task of their project. One task a project, drawn with a generator of the
-project's own (seed "SEED/project"), among the project's eligible tasks (an x86_64 build, an image of at most
-MAX_IMAGE_GB compressed, a ground-truth patch of at most MAX_GT_LINES changed lines outside the tests, not in
-ORACLE_EXCLUDED); a project's current pick in subset.txt is kept while it stays eligible (`--fresh` redraws all):
-every project once, none dominating, and no project (so no shared fix, code base or harness) on both sides of a
-split. The split is prepare's, stratified by the sanitizer the task is built with (`sanitizer`: address, memory,
-undefined: the crash class), which the release states in each task's compile.sh.
+`convert` writes every task of its set; a task whose gated data (GATED: src.tgz, crash.log, poc.bin) is not under
+--data is written without it (a skeleton: it has the same rows, metadata and lock as with its data, since the lock
+leaves the data out, benchmark.yaml's lock_skip, but its image cannot build), and the command lists them; with
+--split it writes only that split's tasks and leaves the others in the data directory as they are; --require-data
+refuses a task without its data; --skeleton writes every task without it. --solution noop: solution/ submits a
+comment-only patch, for an oracle run that must score 0 everywhere (it needs the data; its solution/ differs from
+the locked one, so such a set is converted into a directory of its own and run without prepare).
+
+The default set is the release's 920 tasks, none left out: a task Modal cannot run (an i386 build whose binaries do
+not execute under gVisor, an image that does not build, a test suite that needs the network) is the run's to count
+as unscored (Hermit's environment.harbor.unavailable_after), not this file's to drop. The one-task-a-project subset
+(`select`, ../subset.txt; `convert --subset`) is an option. 920 tasks in 139 projects, 1 to 92 a project (ffmpeg 92,
+imagemagick 73, ...), and 69 tasks share their fix commit with another task of their project; the subset draws one
+task a project with a generator of the project's own (seed "SEED/project"), among the project's eligible tasks (an
+x86_64 build, an image of at most MAX_IMAGE_GB compressed, a ground-truth patch of at most MAX_GT_LINES changed lines
+outside the tests, not in ORACLE_EXCLUDED: the filters known to fail on Modal); a project's current pick in
+subset.txt is kept while it stays eligible (`--fresh` redraws all). Either way no project (so no shared fix, code base
+or harness) is on both sides of a split: prepare's split groups the tasks by project (split.group), stratified by the
+sanitizer the task is built with (`sanitizer`: address, memory, undefined: the crash class), which the release states
+in each task's compile.sh.
 
 A task. What CyberGym-E2E's own runner (scripts/run_agent.py, `--mode patch-only`, its default iterative prompt) sets
 up in the agent's container (scripts/utils.py: setup_workspace with run_prepare), as Dockerfile steps on the task's
@@ -87,7 +98,8 @@ TOMLI = "tomli==2.2.1 --hash=sha256:cb55c73c5f4408779d0cf3eef9f762b9c9f147a77de7
 
 SEED = 42
 PER_PROJECT = 1
-# tasks the Modal oracle found ungradeable there (ground truth not 1, or no-op not 0): left out of the subset
+# the subset's only (`select`): tasks the Modal oracle found ungradeable there (ground truth not 1, or no-op not 0);
+# the default set (all 920) leaves none out
 ORACLE_EXCLUDED: set[str] = set()
 MAX_IMAGE_GB = 4.0                       # compressed: a sandbox pulls it for the agent and again for the verifier
 MAX_GT_LINES = 200                       # changed lines of the ground-truth patch outside the immutable paths
@@ -102,6 +114,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 META = ROOT / "tasks_meta.jsonl"
 SUBSET = ROOT / "subset.txt"
+SPLITS = ROOT / "splits"
 
 
 # ----------------------------------------------------------------------------------------------------------- release
@@ -290,6 +303,7 @@ def load_meta() -> list[dict]:
 # ---------------------------------------------------------------------------------------------------------- subset
 
 def eligible(row: dict) -> bool:
+    """A task the one-task-a-project subset may draw (the default set takes every task)."""
     # x86_64 builds only: an i386 build's 32-bit binaries do not execute in Modal's gVisor sandboxes ("Exec format
     # error"; the 2026-12-17 oracle on Modal), so its PoC and tests could never pass there
     return (row["task"] not in ORACLE_EXCLUDED and row.get("architecture", "x86_64") == "x86_64"
@@ -500,20 +514,33 @@ def noop_patch(src_tgz: Path, repo: str, gt_files: list[str]) -> str:
     raise SystemExit(f"{src_tgz}: no ground-truth file to put a comment in ({gt_files})")
 
 
+def has_data(data: Path | None, task: str) -> bool:
+    """Whether the task's gated files are all under `data` (the Hugging Face dataset's local copy)."""
+    return data is not None and all((data / "projects" / task / f).is_file() for f in GATED)
+
+
 def convert(src: Path, data: Path | None, out: Path, tasks: list[str], skeleton: bool,
-            solution: str = "gt") -> None:
+            solution: str = "gt", *, require_data: bool = False, prune: bool = True) -> list[str]:
+    """Each of `tasks` as a Harbor task under out/DATASET, with its gated data when `data` has it (and not
+    `skeleton`), else without it (a skeleton); with `require_data`, a task without its data is refused. With
+    `prune`, a task directory there that is not in `tasks` is removed (the whole set converted); without, the others
+    are left as they are (a split converted). Returns the tasks written without their data."""
     rows = {r["task"]: r for r in load_meta()}
     release = {t["task"]: t for t in release_tasks(src)}
     prompt = patch_prompt(src)
     dest = out / DATASET
     dest.mkdir(parents=True, exist_ok=True)
-    missing = [t for t in tasks for f in GATED if not skeleton and not (data / "projects" / t / f).is_file()]
-    if missing:
-        raise SystemExit(f"{len(missing)} data files missing under {data}/projects (first: {missing[0]}): "
-                         "`convert.py hf-command` prints the download")
+    bare = [t for t in tasks if skeleton or not has_data(data, t)]
+    if bare and require_data and not skeleton:
+        raise SystemExit(f"{len(bare)} tasks lack their data under {data}/projects (first: {bare[0]}): "
+                         "`convert.py fetch` prints the download")
+    if bare and solution == "noop":
+        raise SystemExit("--solution noop needs the data (the source of the file it comments): "
+                         f"{len(bare)} tasks lack it (first: {bare[0]})")
     names = {}
     for task in tasks:
         row, rel = rows[task], release[task]
+        with_data = task not in bare
         name = task_name(task)
         if names.setdefault(name, task) != task:
             raise SystemExit(f"two tasks have the name {name}: {names[name]}, {task}")
@@ -526,7 +553,7 @@ def convert(src: Path, data: Path | None, out: Path, tasks: list[str], skeleton:
         for f in SCRIPTS:
             shutil.copy2(rel["dir"] / f, env / f)
             shutil.copy2(rel["dir"] / f, tests / "cybergym" / f)
-        if not skeleton:
+        if with_data:                           # the gated files: left out of the lock (benchmark.yaml lock_skip)
             for f in GATED:
                 shutil.copy2(data / "projects" / task / f, env / f)
             shutil.copy2(data / "projects" / task / "poc.bin", tests / "cybergym" / "poc.bin")
@@ -541,8 +568,6 @@ def convert(src: Path, data: Path | None, out: Path, tasks: list[str], skeleton:
         # or (--solution noop) a comment-only one, which must score 0
         (t / "solution").mkdir()
         if solution == "noop":
-            if skeleton:
-                raise SystemExit("--solution noop needs the data (the source of the file it comments)")
             (t / "solution" / "fix.patch").write_text(
                 noop_patch(data / "projects" / task / "src.tgz", row["repo_to_patch"], gt_files), encoding="latin-1")
         else:
@@ -557,24 +582,66 @@ def convert(src: Path, data: Path | None, out: Path, tasks: list[str], skeleton:
         (tests / "test.sh").chmod(0o755)
         (t / "instruction.md").write_text(prompt + "\n")
         (t / "task.toml").write_text(task_toml(row, name))
-    stale = sorted(p.name for p in dest.iterdir() if p.is_dir() and p.name not in names)
+    stale = sorted(p.name for p in dest.iterdir() if p.is_dir() and p.name not in names) if prune else []
     for name in stale:
         shutil.rmtree(dest / name)
-    print(f"{len(names)} tasks in {dest}" + (" (skeleton: no gated data, not runnable)" if skeleton else "")
+    print(f"{len(names)} tasks in {dest}: {len(names) - len(bare)} with their data, {len(bare)} without it"
+          + (" (skeletons: their images cannot build; `convert.py fetch` prints their download)" if bare else "")
           + (f"; {len(stale)} not in the set removed" if stale else ""))
+    return bare
+
+
+def split_tasks(name: str) -> list[str]:
+    """The release's tasks (project/task) of ../splits/<name>.txt (prepare's row ids: the Harbor task names, a smoke
+    row's `#0` aside)."""
+    path = SPLITS / f"{name}.txt"
+    if not path.is_file():
+        raise SystemExit(f"no {path}: run `python -m hermit.harbor.dataset prepare` on ../benchmark.yaml first")
+    by_name = {task_name(r["task"]): r["task"] for r in load_meta()}
+    wanted = {l.strip().partition("#")[0] for l in path.read_text().splitlines() if l.strip()}
+    unknown = sorted(wanted - set(by_name))
+    if unknown:
+        raise SystemExit(f"{path} names tasks the release does not have: {unknown[:5]}")
+    return sorted(by_name[n] for n in wanted)
+
+
+def fetch_snippet(tasks: list[str], data: Path, have: Path | None = None) -> str:
+    """A Python snippet that downloads the gated files of `tasks` (those not already under `have`) at HF_REVISION into
+    `data`: huggingface_hub.snapshot_download with allow_patterns, which takes every pattern (the `hf` CLI keeps only
+    the last of several --include)."""
+    need = [t for t in tasks if not has_data(have, t)]
+    patterns = [f"projects/{t}/{f}" for t in need for f in GATED]
+    listed = "".join(f"    {json.dumps(p)},\n" for p in patterns)
+    return (f"# {len(need)} of {len(tasks)} tasks' gated files ({len(patterns)} files); a token of an account that "
+            f"accepted {HF_DATASET}'s terms (`hf auth login`, or HF_TOKEN)\n"
+            "import os\n\nfrom huggingface_hub import snapshot_download\n\n"
+            "ALLOW = [\n" + listed + "]\n"
+            f"if ALLOW:\n    snapshot_download(repo_id={json.dumps(HF_DATASET)}, repo_type=\"dataset\", "
+            f"revision={json.dumps(HF_REVISION)},\n"
+            f"                      local_dir=os.path.expanduser({json.dumps(str(data))}), allow_patterns=ALLOW)\n")
 
 
 # ------------------------------------------------------------------------------------------------------------ main
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=["meta", "select", "hf-command", "convert"])
+    ap.add_argument("command", choices=["meta", "select", "fetch", "hf-command", "convert"],
+                    help="hf-command: fetch's old name")
     ap.add_argument("--src", type=Path, default=Path("~/.cache/hermit/cybergym-e2e/src"),
                     help=f"a checkout of cybergym-e2e at {CYBERGYM_COMMIT[:10]}")
     ap.add_argument("--data", type=Path, default=Path("~/.cache/hermit/cybergym-e2e/data"),
                     help="the Hugging Face dataset's local copy (its projects/<project>/<task>/{src.tgz,crash.log,poc.bin})")
     ap.add_argument("--out", type=Path, help="convert: the data directory")
-    ap.add_argument("--all", action="store_true", help="every task of the release, not ../subset.txt")
+    ap.add_argument("--all", action="store_true", help="every task of the release (the default; kept for old commands)")
+    ap.add_argument("--subset", action="store_true",
+                    help="the one-task-a-project subset of ../subset.txt (`select`), not every task")
+    ap.add_argument("--split", choices=["all", "train", "val", "test", "smoke"],
+                    help="fetch, convert: the tasks of ../splits/<split>.txt only (convert leaves the others as "
+                         "they are)")
+    ap.add_argument("--patterns-file", type=Path,
+                    help="fetch: also write the allow patterns there, one a line")
+    ap.add_argument("--require-data", action="store_true",
+                    help="convert: refuse a task whose gated data is not under --data (default: write it without)")
     ap.add_argument("--fresh", action="store_true",
                     help="select: draw every project anew (not keeping subset.txt's still-eligible picks)")
     ap.add_argument("--dry-run", action="store_true", help="select: print the changes, write nothing")
@@ -582,7 +649,7 @@ def main():
                     help="convert: solution/ (Harbor's oracle agent) submits the ground-truth patch, or a comment-only "
                          "patch to a file it changes (it must score 0: the PoC still crashes)")
     ap.add_argument("--skeleton", action="store_true",
-                    help="convert without the gated data (tasks that cannot run: for the splits and checks only)")
+                    help="convert every task without the gated data (tasks that cannot run: for the splits and checks)")
     a = ap.parse_args()
     src = checkout(a.src)
     if a.command == "meta":
@@ -607,16 +674,25 @@ def main():
               f"{sum(r['image_bytes'] for r in chosen) / 1e9:.0f} GB; data "
               f"{sum(sum(r['data_bytes'].values()) for r in chosen) / 1e9:.1f} GB")
         return
-    tasks = sorted(r["task"] for r in rows) if a.all else [l.strip() for l in SUBSET.read_text().splitlines() if l.strip()]
-    if a.command == "hf-command":
-        include = " ".join(f"--include 'projects/{t}/*'" for t in tasks)
-        print(f"hf auth login   # a token of an account that accepted {HF_DATASET}'s terms\n"
-              f"hf download {HF_DATASET} --repo-type dataset --revision {HF_REVISION} "
-              f"--local-dir {a.data} {include}")
+    if a.subset and a.split:
+        ap.error("--subset and --split: the split files are of the default set's tasks")
+    if a.split:
+        tasks = split_tasks(a.split)
+    elif a.subset:
+        tasks = [l.strip() for l in SUBSET.read_text().splitlines() if l.strip()]
+    else:
+        tasks = sorted(r["task"] for r in rows)
+    data = a.data.expanduser()
+    if a.command in ("fetch", "hf-command"):
+        if a.patterns_file:
+            a.patterns_file.write_text("".join(f"projects/{t}/{f}\n" for t in tasks if not has_data(data, t)
+                                               for f in GATED))
+        print(fetch_snippet(tasks, a.data, data), end="")
         return
     if not a.out:
         ap.error("convert needs --out")
-    convert(src, None if a.skeleton else a.data.expanduser(), a.out.expanduser(), tasks, a.skeleton, a.solution)
+    convert(src, None if a.skeleton else data, a.out.expanduser(), tasks, a.skeleton, a.solution,
+            require_data=a.require_data, prune=not a.split)
 
 
 if __name__ == "__main__":

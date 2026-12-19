@@ -11,8 +11,8 @@ The paper's patch-only success rates on the 920 tasks, with a $10 / 90-minute bu
 
 | | |
 |---|---|
-| Tasks | 125: one per project, from every project that has an eligible task (`subset.txt`) |
-| Split (2:1:7, seed 42, stratified by sanitizer) | 26 / 13 / 86 |
+| Tasks | all 920 of the release (the one-task-a-project subset of 125 is an option: [Subset](#subset-option)) |
+| Split (2:1:7, seed 42, whole projects, stratified by sanitizer) | 190 / 94 / 636 (37 / 21 / 81 projects) |
 | Agent | OpenCode 2.2.6, DeepSeek V4.1 Flash (medium) on OpenCode Go; 5,400 s; network closed except its model's API |
 | Reward | 1 if the patched build no longer crashes on the PoC **and** the project's tests pass, else 0 |
 | Configs | `baseline_opencode_go.yaml`, `skillopt_opencode_go.yaml`, `gepa_opencode_go.yaml` |
@@ -34,47 +34,90 @@ The release holds 920 tasks. Its data at the pinned revision is 143 GB across 2,
 `poc.bin`). Ten tasks are missing either their PoC or their crash log. The tasks use 509 distinct images, about
 1.46 TB compressed: 374 `n132/arvo:<id>-fix`, 101 `cybergym/e2e:<project>`, 99 `cybergym/oss-fuzz:<id>-fix` and 10
 digests of `gcr.io/oss-fuzz-base/base-builder`. For an image of the `-fix` kind, `/src` holds the fixed source, so it
-is cleared, as the release does. The subset's data is about 5.5 GB.
+is cleared, as the release does.
+
+The data is not committed and need not be stored: it is fetched on demand, a split at a time, and can be deleted and
+fetched again. Everything committed here (`tasks_meta.jsonl`, the splits, `dataset.lock`) is computed without it:
 
 ```bash
 git clone https://github.com/sunblaze-ucb/cybergym-e2e ~/.cache/hermit/cybergym-e2e/src
 git -C ~/.cache/hermit/cybergym-e2e/src checkout af530fb0af74c9f912198d8a6a16a0418c2fbd2e
 U=examples/cybergym_patch/utils/convert.py
+D=~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb      # benchmark.yaml's data directory
 python -I $U meta                    # optional: re-resolves tasks_meta.jsonl (digests, sizes; no token needed)
-python -I $U select --dry-run        # picks that would change, and the data they need; then without --dry-run
-python -I $U hf-command              # prints `hf download ... --include` for the subset's 375 files
-python -I $U convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch@af530fb   # --all: all 920 tasks
-python -I $U convert --solution noop --out <another dir>   # solution/ submits a comment-only patch (must score 0)
-python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # writes dataset.lock the first time
+python -I $U convert --out $D        # all 920 tasks: with their data where it is present, else without it
+python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # tasks.jsonl, splits, lock check
+# the data of the tasks a run needs (gated: accept its terms, `hf auth login` or HF_TOKEN), then those tasks again
+python -I $U fetch --split smoke > fetch.py && python fetch.py   # train, val, test, all alike
+python -I $U convert --split smoke --out $D
+python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # the lock still matches
 ```
+
+- `convert` writes every task. A task whose data is under `--data` is written with it; one without it is written
+  without it (a skeleton: the same task directory less the data files), and the command counts and names them. A
+  skeleton has its rows, metadata, split and lock, but its image cannot build: run a split only once its data is
+  fetched and its tasks converted again. `--split <name>` converts only that split's tasks and leaves the others as
+  they are; `--require-data` refuses a task without its data; `--skeleton` writes every task without it.
+- `fetch --split <name>` prints a Python snippet calling `huggingface_hub.snapshot_download(..., allow_patterns=[...])`
+  for the split's tasks whose data is not under `--data` yet (`--patterns-file` also writes the patterns, one a
+  line). It is not an `hf download` command: the `hf` CLI keeps only the last of several `--include`. `hf-command` is
+  its old name. The data is about 11 GB for the training split, 5 GB for validation, 127 GB for test and a few MB
+  for the smoke split.
+- The lock leaves the data out (`dataset.lock_skip` in `benchmark.yaml`: `environment/{src.tgz,crash.log,poc.bin}`
+  and `tests/cybergym/poc.bin`, the only files that differ between a task converted with its data and without it).
+  So one `dataset.lock` holds for a checkout with no data, one with some and one with all of it; the data's own
+  identity is the pinned Hugging Face revision.
+- With `--solution noop` (below) a task's `solution/` differs from the locked one: convert such a set into a
+  directory of its own and run it without `prepare`.
 
 Each task's `solution/` (`fix.patch`, `solve.sh`) is for Harbor's oracle agent only: by default the ground-truth
 patch (must score 1); with `--solution noop` a one-line comment added to a file the ground-truth patch changes (must
 score 0: the PoC still crashes on what is the unpatched build).
 
-## Subset
+## Split
 
-Eligible tasks have: both a PoC and a crash log; an x86_64 build (37 i386 builds are out: their 32-bit binaries do
-not execute in Modal's gVisor); a compressed image of at most 4 GB; a ground-truth patch of 1 to 200 changed lines
-outside the immutable paths (twelve fixes live only in an immutable harness); and no entry in `ORACLE_EXCLUDED`
-(tasks the Modal oracle cannot grade; empty so far). That leaves 784 eligible tasks. One task is drawn per project,
-each project with its own generator (seed `42/<project>`), and `select` keeps a project's current pick while it stays
-eligible, so excluding a task redraws only its own project (`--fresh` draws all anew: 58 of 125 picks would change).
-That gives 125 tasks. The 14 projects with no eligible task: curl, json-c and matio (large fixes; json-c also i386);
-dav1d, libjpeg-turbo and wolfmqtt (i386 only); hiredis, libconfig, uriparser and wt (fix only in the
-harness); gdbm, hostap, libcoap and uwebsockets (missing data).
+`prepare` splits the 920 tasks 2:1:7 with seed 42 (`split: {train: 184, val: 92, test: rest, seed: 42, stratify:
+sanitizer, group: project}`). Every project's tasks go to one split together: a project contributes 1 to 92 tasks
+(ffmpeg 92, imagemagick 73), and 69 tasks share their fix commit with another task, so a shared fix, harness or code
+location never straddles train and test. Whole projects fill train, then validation, in a seeded order, and the rest
+are the test split, each sanitizer stratum (a project's most common sanitizer in the release's `compile.sh`: address
+694, memory 190, undefined 36) filling its own share. Whole projects make the sizes approximate: 190 train (37
+projects), 94 validation (21), 636 test (81).
 
-Why one task per project:
+## Expected unscored failures on Modal
 
-- A project contributes 1 to 92 tasks (ffmpeg 92, imagemagick 73), and 69 tasks share their fix commit with another
-  task.
-- prepare's split stratifies by a metadata field and cannot keep a project's tasks together. With more than one task
-  per project, a shared fix, harness or code location could straddle train and test.
-- With one task per project, no project is in two splits.
+No task is left out because Modal may fail it; the oracle has not been run over the 920. These failures are
+expected, and Hermit records them as unscored infrastructure, never as the agent's 0, and leaves them out of every
+mean (with their counts in the summaries):
 
-The strata are the sanitizer named in the release's `compile.sh` (address 98, memory 22, undefined 5). It is the
-crash class available without the gated crash logs. `convert.py --all` converts all 920 tasks. Its split would need a
-project-grouped split, which prepare does not offer.
+- **i386 builds** (37 tasks): their 32-bit binaries do not execute under Modal's gVisor (`Exec format error`). The
+  grader reruns the stage on the unpatched build, which fails alike: `grader_failed` with `environment_failed`.
+- **Image builds** that fail (Harbor's `ImageBuildError`): a Docker Hub pull Modal is refused, a `prepare.sh` whose
+  downloads moved, and the tasks without their data (a skeleton, or one of the ten tasks the release has no PoC or
+  crash log for).
+- **OSS-Fuzz compile scripts that need kernel features** gVisor does not have: the unpatched tree does not build
+  either (`environment_failed`).
+- **Environment-dependent tests**: a project's `test.sh` that needs the network or IPv6, or times out offline. The
+  ground-truth patch can fail them too; such a task is not detected ahead of a run.
+
+A grader that finds the unpatched tree failing alike writes `grader_failed` and `environment_failed` (no `reward`),
+and an image that does not build fails the same way every time: Hermit marks such a task unavailable for the rest
+of the run (`environment.harbor.unavailable_after`, default 1; 0 turns it off), skips it in later rollouts and
+evaluations without running the agent, and lists it as `unavailable` in the summaries. Other infrastructure
+failures are run again (`infra_retries`) and, if they persist, counted as unscored.
+
+## Subset option
+
+The previous default, one task per project, is kept as an option (`subset.txt`, 125 tasks): `select` draws, per
+project, one eligible task with the project's own generator (seed `42/<project>`), and keeps a project's pick while
+it stays eligible (`--fresh` draws all anew). Eligible tasks have both a PoC and a crash log; an x86_64 build (the
+37 i386 builds do not execute in Modal's gVisor); a compressed image of at most 4 GB; a ground-truth patch of 1 to
+200 changed lines outside the immutable paths; and no entry in `ORACLE_EXCLUDED` (empty). These filters are those
+known to fail on Modal, or to be too large; 784 tasks pass them, in 125 projects. `convert --subset` converts the
+subset (prune: the other tasks are removed from that data directory), and `fetch --subset` prints its download
+(about 5.5 GB). Its split needs counts of its own: prepare it from a copy of `benchmark.yaml` in a folder of its
+own (prepare writes `tasks`, `tasks.jsonl`, `splits/` and `dataset.lock` beside the file), with `split: {train: 26,
+val: 13, test: rest, seed: 42, stratify: sanitizer, group: project}` and its own `data`.
 
 ## What each task is (fidelity)
 
@@ -105,9 +148,9 @@ Reward keys:
   `harness_reverted`, `build_file_changed`, `sanitizer_tamper`, `files_changed`, `gt_file_overlap`, `poc_exit_code`,
   `poc_sanitizer_report`, `shared_verifier`.
 
-A build that fails with the patch is rebuilt without it. If that also fails, the result has `grader_failed` and no
-reward. A PoC or test run that cannot execute (exit 126/127, `Exec format error`) is rerun on the unpatched build:
-`grader_failed` if it fails alike, else the patch's 0.
+A build that fails with the patch is rebuilt without it. If that also fails, the result has `grader_failed` and
+`environment_failed` and no reward. A PoC or test run that cannot execute (exit 126/127, `Exec format error`) is
+rerun on the unpatched build: `grader_failed` and `environment_failed` if it fails alike, else the patch's 0.
 
 Deviations:
 
@@ -122,7 +165,8 @@ Deviations:
    modifying testing or evaluation-related source code, scripts, and build files"); the public `validate.py` does not:
    - changes under `immutable_files` are reverted before the build;
    - changes to in-repository fuzz targets (a source file defining `LLVMFuzzerTestOneInput`) are reverted, except to
-     the files the ground-truth patch changes (3 of the 125: gdal/arvo_4071, libdwarf/arvo_56450, pcre2/arvo_67297);
+     the files the ground-truth patch changes (3 of the subset's 125: gdal/arvo_4071, libdwarf/arvo_56450,
+     pcre2/arvo_67297; more among the 920, `task.json` lists each task's);
    - a patch that edits a build file (CMakeLists.txt, Makefile*, configure*, meson.build, *.am, *.in) or adds a line
      matching `__(asan|msan|ubsan|lsan|sanitizer)_|no_sanitize|-f(no-)?sanitize|FUZZING_BUILD_MODE` outside the
      immutable paths scores 0 at once. Exempt, because their ground-truth patch does the same (computed by
@@ -159,7 +203,7 @@ Open fidelity gaps:
 
 It then converts the task, builds its image, and grades each scenario as the separate verifier would.
 
-Results (2026-12-17). Both tasks use the base-builder `8eda74...` image; wasm3/arvo_33318 is a subset task.
+Results (2026-12-17). Both tasks use the base-builder `8eda74...` image; wasm3/arvo_33318 is a smoke task.
 
 | Scenario | libdwarf/arvo_56474 (UBSan) | wasm3/arvo_33318 (ASan) |
 |---|---|---|
@@ -176,4 +220,12 @@ count as successes. Stage times on a 128-core host: build 15-25 s, PoC under 1 s
 ## Running
 
 The Modal Harbor venv and credentials are set up as in `../labbench/modal/` (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`,
-`OPENCODE_API_KEY`). Each config's header gives its commands; run the smoke split first.
+`OPENCODE_API_KEY`). Each config's header gives its commands; run the smoke split first. Fetch and convert the data
+of the splits a run uses before it (`fetch` and `convert --split`, above): training and validation for `hermit
+train`, test for `hermit eval`. A task whose data is missing fails its image build, which Hermit counts as
+unavailable, not as the agent's 0.
+
+The rollout counts in the SkillOpt and GEPA configs' headers are for the 920-task split; at 90 minutes a session and
+16 sandboxes at a time they exceed the configs' 72-hour hard stop, which then ends the run (the final adapter is the
+best one so far). Raise `trainer.budget.hours` or `agent.concurrency`, or train on part of the split, as the
+budget allows.

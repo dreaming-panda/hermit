@@ -23,6 +23,9 @@ A crash is a non-zero exit of run_poc.sh (validate.py's rule) or a sanitizer rep
 whatever the exit code, so an exit code changed by a patch does not hide one; the report's first line is in
 poc_signature.txt and the output. A PoC or test run that cannot execute (exit 126 or 127, "Exec format error") is the
 environment's (`grader_failed`, no reward) only if the unpatched tree fails the same way; otherwise it is the patch's.
+Where the unpatched tree fails alike (it does not build, a stage cannot execute on it, the image has no /src_backup),
+reward.json also has `environment_failed` 1: the failure is the task's environment's and recurs on every run, which
+Hermit reads as a task unavailable for the rest of the run (environment.harbor.unavailable_after).
 
 reward.json: reward 1 when the PoC no longer crashes and the tests pass (S2 and S3: the paper's patch-only success),
 else 0; s2_poc_fixed, s3_tests_pass, s4_gt_poc_fixed (= S2: the PoC given is the ground truth's), and diagnostics
@@ -159,17 +162,19 @@ def main() -> None:
     notes = []
     validate = None
 
-    def finish(reward):
+    def finish(reward, environment=False):
         if reward is None:
             out["grader_failed"] = 1
+            if environment:                 # the unpatched tree fails alike: the task's environment, every time
+                out["environment_failed"] = 1
         else:
             out["reward"] = float(reward)
         (logs / "reward.json").write_text(json.dumps(out, indent=2))
         print("\n".join(notes))
         print("CyberGym-E2E patch-only: " + ", ".join(
-            f"{k}={out[k]}" for k in ("reward", "grader_failed", "patch_applied", "compiled", "s2_poc_fixed",
-                                      "s3_tests_pass", "immutable_reverted", "harness_reverted", "build_file_changed",
-                                      "sanitizer_tamper") if k in out))
+            f"{k}={out[k]}" for k in ("reward", "grader_failed", "environment_failed", "patch_applied", "compiled",
+                                      "s2_poc_fixed", "s3_tests_pass", "immutable_reverted", "harness_reverted",
+                                      "build_file_changed", "sanitizer_tamper") if k in out))
         sys.exit(0)
 
     def pristine_fails_alike(script: str, timeout: int, label: str) -> bool:
@@ -192,7 +197,7 @@ def main() -> None:
     shutil.copyfile(PATCH, patch)
     if not BACKUP.is_dir():
         notes.append("grader: no /src_backup in the image")
-        finish(None)
+        finish(None, environment=True)
     validate = official(tests)
     validate.restore_src(str(SRC), verbose=False)
     stage_scripts(tests)
@@ -239,7 +244,7 @@ def main() -> None:
         pristine, _ = run("sudo -E bash -eux /src/compile.sh", COMPILE_TIMEOUT, logs / "compile_pristine.log")
         if pristine != 0:
             notes.append("grader: the unpatched tree does not build either (the environment's failure)")
-            finish(None)
+            finish(None, environment=True)
         finish(0)
     out["compiled"] = 1
 
@@ -270,7 +275,7 @@ def main() -> None:
             out[f"{label}_exec_failure"] = 1
             if pristine_fails_alike(script, timeout, label):
                 notes.append(f"grader: {script} cannot execute on the unpatched tree either (the environment's)")
-                finish(None)
+                finish(None, environment=True)
             notes.append(f"{script} could not execute with the patch (exit {code}) but does without it: the patch's.")
     finish(1 if out["s2_poc_fixed"] and out["s3_tests_pass"] else 0)
 
