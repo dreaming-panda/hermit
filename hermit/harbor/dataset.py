@@ -8,7 +8,7 @@ and `steps/<name>/{instruction.md, tests/}`: one environment that lives through 
     python -m hermit.harbor.dataset download terminal-bench@2.0 --output ~/.cache/hermit/harbor/datasets
     python -m hermit.harbor.dataset index <tasks dir> --out utils/tasks.jsonl [--rollouts 2]
     python -m hermit.harbor.dataset lock <tasks dir> --out utils/dataset.lock [--source terminal-bench@2.0]
-    python -m hermit.harbor.dataset check <tasks dir> --lock utils/dataset.lock
+    python -m hermit.harbor.dataset check <tasks dir> --lock utils/dataset.lock [--benchmark utils/benchmark.yaml]
     python -m hermit.harbor.dataset splits <tasks dir> --out-dir utils/splits --train 50 --test 39 --seed 0
 
 The rows: one per task, or one per (task, rollout) when `--rollouts k` asks for k independent attempts
@@ -202,10 +202,11 @@ def _locked_as(lock) -> dict | None:
     return out
 
 
-def check_lock(tasks_dir: Path, lock_path: Path) -> list[str]:
+def check_lock(tasks_dir: Path, lock_path: Path, skip=None) -> list[str]:
     """What differs between the tasks on disk and the lock: missing, added and changed tasks; or that the lock is
     unreadable (a file that cannot be read, JSON nested past the parser's depth, JSON too that is no object with the
-    tasks' digests)."""
+    tasks' digests). `skip`: the benchmark's lock_skip, the files left out of each digest; the lock's own skip list is
+    never taken on trust: one that is not `skip` is a problem (None: a lock that skips nothing)."""
     try:
         lock = json.loads(Path(lock_path).read_text())
         if not isinstance(lock, dict) or not isinstance(lock.get("tasks") or {}, dict):
@@ -213,11 +214,15 @@ def check_lock(tasks_dir: Path, lock_path: Path) -> list[str]:
     except (OSError, ValueError, RecursionError) as exc:
         return [f"lock unreadable: {exc}"]
     recorded = lock.get("tasks") or {}
-    skip = lock.get("skip") or []
-    if not isinstance(skip, list):
+    locked_skip = lock.get("skip") or []
+    if not isinstance(locked_skip, list):
         return ["lock unreadable: its skip is not a list of globs"]
+    skip = sorted({str(g) for g in skip or ()})
+    problems = []
+    if sorted({str(g) for g in locked_skip}) != skip:
+        problems.append(f"the lock leaves {sorted(locked_skip)} out of its digests, the benchmark's lock_skip {skip}")
     present = {t.name: t for t in task_dirs(tasks_dir)}
-    problems = [f"task missing on disk: {n}" for n in sorted(set(recorded) - set(present))]
+    problems += [f"task missing on disk: {n}" for n in sorted(set(recorded) - set(present))]
     problems += [f"task not in the lock: {n}" for n in sorted(set(present) - set(recorded))]
     for name in sorted(set(recorded) & set(present)):
         if digest(present[name], skip) != recorded[name]:
@@ -270,15 +275,17 @@ def split(tasks_dir: Path, *, train: int, test, seed: int = 0, val: int = 0,
 def group_split(names: list[str], groups: dict, strata: dict | None, *, train: int, val: int, test: int | None,
                 seed: int = 0) -> dict[str, list[str]]:
     """Whole groups to splits: the tasks whose `groups` value (a [metadata] field: a project, a shared fix) is the same
-    go to one split together; a task with no value (missing or empty) is a group of its own. The groups, in a seeded
+    go to one split together (values compared as text: 1 and "1" are one group); a task with no value (missing or
+    empty) is a group of its own. The groups, in a seeded
     order (sorted by value, then shuffled with `seed`), fill train, then val, and the rest go to test (`test` None),
     or to test up to its count (a number; the groups left over are in no split). A group is taken by a split while
     taking it leaves the split's count no farther from its target than not taking it, so the sizes are approximate:
     off by less than the largest group's size at most, and the caller reports the actual ones. With `strata` (each
     task's [metadata] stratum, as `stratify`), a group's stratum is its tasks' most common one (a tie: the smallest
     value), and each stratum fills its own share of every target (its tasks' share of all, largest remainders), so
-    that every stratum is in every split it is large enough for. Deterministic: the same tasks, values and seed give
-    the same split."""
+    that every stratum is in every split it is large enough for. A split with a positive target that no stratum's
+    groups fit (each group over twice its stratum's share) is filled again without strata; one still empty raises
+    ValueError. Deterministic: the same tasks, values and seed give the same split."""
     members: dict[str, list[str]] = {}
     for name in sorted(names):
         value = groups.get(name)
@@ -298,10 +305,26 @@ def group_split(names: list[str], groups: dict, strata: dict | None, *, train: i
                 counts[value] = counts.get(value, 0) + 1
             top = min(counts, key=lambda v: (-counts[v], v))
             by_stratum.setdefault(top, []).append(key)
-    total = len(names)
+    wants = {"train": train, "val": val, "test": test}
+    parts = _fill_groups(members, by_stratum, wants, len(names), rng)
+    empty = [k for k, want in wants.items() if want and not parts[k]]
+    if empty and strata is not None:                     # a stratum's share too small for any of its groups
+        parts = _fill_groups(members, {"": order}, wants, len(names), random.Random(seed))
+        empty = [k for k, want in wants.items() if want and not parts[k]]
+    if empty:
+        largest = max(len(v) for v in members.values())
+        raise ValueError(f"the grouped split leaves {', '.join(empty)} empty: no group fits its target "
+                         f"({', '.join(f'{k} {wants[k]}' for k in empty)}; the largest group has {largest} tasks): "
+                         "ask for more tasks there, or group by a finer field")
+    return {k: sorted(v) for k, v in parts.items()}
+
+
+def _fill_groups(members: dict, by_stratum: dict, wants: dict, total: int, rng) -> dict[str, list[str]]:
+    """group_split's fill: each stratum's groups, in order, to train, then val, then test (each its share of the
+    targets; test None: the rest), a group taken while it leaves the split no farther from its share's target."""
     sizes = {s: sum(len(members[k]) for k in keys) for s, keys in by_stratum.items()}
     targets = {}
-    for part, want in (("train", train), ("val", val), ("test", test)):
+    for part, want in wants.items():
         if want is None:
             continue
         targets[part] = _shares(dict(sizes), {s: n * want / total for s, n in sizes.items()}, want, rng) \
@@ -320,7 +343,7 @@ def group_split(names: list[str], groups: dict, strata: dict | None, *, train: i
                     parts[part].extend(members[key])
                     taken[part] += size
                     break
-    return {k: sorted(v) for k, v in parts.items()}
+    return parts
 
 
 def _metadata(task: Path) -> dict:
@@ -764,7 +787,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
         source["patch"] = {**origin["patch"], "said": str(said)}
     previous = None                                      # the lock as it is, when there is one
     if lock_path.is_file():                              # the tasks a run was prepared with: still these?
-        problems = check_lock(tasks, lock_path)
+        problems = check_lock(tasks, lock_path, _lock_skip(block))
         try:
             previous = json.loads(lock_path.read_text())
         except (OSError, ValueError, RecursionError):
@@ -784,8 +807,6 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
             return {k: patch.get(k) for k in ("hook", "sha256")} if isinstance(patch, dict) else patch
         if hook(locked) != hook(source):
             problems.append("the lock's patch is not the benchmark's")
-        if isinstance(previous, dict) and sorted(previous.get("skip") or []) != sorted(set(_lock_skip(block))):
-            problems.append("the lock's skip is not the benchmark's lock_skip")
         if problems and not force:
             raise ValueError(f"the tasks at {tasks} are not the ones {lock_path} locked (--force locks them anew): "
                              + "; ".join(problems[:10]))
@@ -868,6 +889,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("check", help="compare the tasks with a lock")
     p.add_argument("tasks_dir", type=Path)
     p.add_argument("--lock", required=True, type=Path)
+    p.add_argument("--benchmark", type=Path, help="the benchmark file whose dataset.lock_skip the lock must have")
+    p.add_argument("--skip", action="append", default=[], help="a glob the lock leaves out (dataset.lock_skip)")
     p = sub.add_parser("splits", help="write train/val/test id lists")
     p.add_argument("tasks_dir", type=Path)
     p.add_argument("--out-dir", required=True, type=Path)
@@ -900,7 +923,8 @@ def main(argv=None) -> int:
         args.out.write_text(json.dumps(lock, indent=1) + "\n")
         print(f"{len(lock['tasks'])} tasks locked -> {args.out}")
     elif args.command == "check":
-        problems = check_lock(args.tasks_dir, args.lock)
+        skip = list(args.skip) + (_lock_skip(dataset_block(args.benchmark)) if args.benchmark else [])
+        problems = check_lock(args.tasks_dir, args.lock, skip)
         for problem in problems:
             print(problem)
         print("ok" if not problems else f"{len(problems)} problem(s)")

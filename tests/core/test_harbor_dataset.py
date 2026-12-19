@@ -1186,11 +1186,35 @@ def test_lock_skip_leaves_data_fetched_on_demand_out_of_the_lock(tmp_path):
     assert lock["skip"] == ["environment/data/*"]
     (tmp_path / "dataset.lock").write_text(json.dumps(lock))
     write(task / "environment" / "data" / "src.tgz", "gated bytes")      # its data fetched: the same lock
-    assert dataset.check_lock(tasks, tmp_path / "dataset.lock") == []
-    assert dataset.digest(task) != dataset.digest(task, ["environment/data/*"])
+    skip = ["environment/data/*"]
+    assert dataset.check_lock(tasks, tmp_path / "dataset.lock", skip) == []
+    assert dataset.digest(task) != dataset.digest(task, skip)
+    assert "lock_skip" in dataset.check_lock(tasks, tmp_path / "dataset.lock")[0]   # the lock's skip not trusted
     write(task / "instruction.md", "changed\n")
-    assert dataset.check_lock(tasks, tmp_path / "dataset.lock") == ["task changed since the lock: t1"]
+    assert dataset.check_lock(tasks, tmp_path / "dataset.lock", skip) == ["task changed since the lock: t1"]
     bench = tmp_path / "benchmark.yaml"
     bench.write_text("dataset:\n  ref: demo@1\n  lock_skip: 3\n")
     with pytest.raises(ValueError, match="lock_skip"):
         dataset.dataset_block(bench)
+
+
+def test_a_grouped_split_never_leaves_a_split_with_a_target_empty_silently():
+    """One giant group, groups over twice their stratum's share: a split with a positive target is filled again
+    without strata, else refused with a clear error; group values are compared as text (1 and "1" are one group)."""
+    from hermit.harbor.dataset import group_split
+    names = [f"t{i:02d}" for i in range(20)]
+    giant = {n: "big" for n in names[:17]} | {n: f"s{i}" for i, n in enumerate(names[17:])}
+    with pytest.raises(ValueError, match="empty"):            # 17 + 1 + 1 + 1: no group fits val's 1 ... train 4
+        group_split(names, {n: "one" for n in names}, None, train=4, val=2, test=None, seed=0)
+    parts = group_split(names, giant, None, train=2, val=1, test=None, seed=0)
+    assert len(parts["train"]) == 2 and len(parts["val"]) == 1 and len(parts["test"]) == 17
+    # each group over twice its stratum's share: the stratified fill leaves val empty, the plain one fills it
+    pairs = {n: f"g{i // 2}" for i, n in enumerate(names)}    # 10 groups of 2
+    strata = {n: f"s{i // 2}" for i, n in enumerate(names)}   # each group its own stratum: shares of 0.4 / 0.2
+    parts = group_split(names, pairs, strata, train=4, val=2, test=None, seed=0)
+    assert all(parts[k] for k in ("train", "val", "test"))
+    where = {n: k for k, v in parts.items() for n in v}
+    assert all(where[n] == where[m] for n in names for m in names if pairs[n] == pairs[m])
+    mixed = {n: (1 if i < 10 else "1") for i, n in enumerate(names)}       # 1 and "1": one group
+    assert len({tuple(v) for v in group_split(names, mixed, None, train=10, val=0, test=None, seed=0).values()
+                if v}) == 1
