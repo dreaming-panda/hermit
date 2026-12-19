@@ -8,6 +8,13 @@ validation tasks), with the epoch's earlier steps and rejected edits as context.
 SkillOpt's slow update and meta skill. finalize scores the final skill on validation and hands back the best skill.
 
 SkillOpt's model calls go through the run's metered `llm` tool.
+
+A run that is not the agent's result (a task in its own environment whose environment failed: unscored, or unavailable
+once it failed deterministically; hermit.task.verify.unscored_cause) is no score and no failure to reflect on: the
+step's rollouts are its scored runs (none: no reflection, `skip_unscored`), a skill's validation score is over its
+scored validation tasks (none: no score, never cached; a candidate without one is rejected, `reject_unscored`, and a
+baseline without one leaves the step's update undone, `skip_unscored_baseline`, to be scored again next step), and the
+slow update's comparison pairs are the tasks scored for both skills.
 Training State (state/skillopt.json): current and best skill with their scores, the validation cache, the epoch's
 step buffer, the skill at the end of each epoch, the meta skill of each epoch, one record per step.
 """
@@ -24,6 +31,7 @@ import shutil
 from hermit.agent.base import trajectory
 from hermit.agent.evolver.base import Evolver, ask, FinalResult, StepContext, StepResult
 from hermit.agent.evolver.dependencies import missing_dependency
+from hermit.task.verify import unscored_cause
 
 
 def task_text(task: dict) -> str:
@@ -272,24 +280,39 @@ class SkillOptEvolver(Evolver):
         records = [json.loads(f.read_text()) for f in sorted((current / "tasks").glob("*.json"))]
         for r in records:
             st["tasks"][str(r["id"])] = r["input"]
+        unscored = sorted(str(r["id"]) for r in records if unscored_cause(r) is not None)
+        records = [r for r in records if unscored_cause(r) is None]          # the agent's results only
         if st["epoch"] != epoch:
             st["epoch"], st["buffer"] = epoch, []
         meta = st["meta"].get(str(epoch - 1), "") if p.get("use_meta_skill", True) else ""
-        rec = {"step": n, "epoch": epoch}
+        rec = {"step": n, "epoch": epoch, **({"unscored": unscored} if unscored else {})}
+        validated = False
         if st["current_skill"] is not None and skill != st["current_skill"]:
             # The Trainer did not keep the last skill handed back (a failed or stopped step): continue from its own.
-            rec["reconciled"] = True
+            rec["reconciled"] = validated = True
             st["current_skill"] = skill
-            st["current_score"] = self._gate_score(*self._validate(ctx, skill, st), skill, p)
+            scored = self._validate(ctx, skill, st)
+            st["current_score"] = self._gate_score(*scored, skill, p) if scored is not None else None
 
         with skillopt_model(ctx.agent, p):
-            if st["current_score"] is None:          # SkillOpt's baseline: the initial skill on validation
-                hard, soft = self._validate(ctx, skill, st)
-                st.update(current_skill=skill, current_score=self._gate_score(hard, soft, skill, p),
-                          best_skill=skill, best_step=0)
-                st["best_score"] = st["current_score"]
+            if st["current_score"] is None and not validated:    # SkillOpt's baseline: the skill on validation
+                scored = self._validate(ctx, skill, st)
+                if scored is not None:
+                    st.update(current_skill=skill, current_score=self._gate_score(*scored, skill, p))
+                    if st["best_score"] is None:
+                        st.update(best_skill=skill, best_score=st["current_score"], best_step=0)
+            if st["current_score"] is None:          # no validation task was scored: nothing to gate against
+                rec["action"] = "skip_unscored_baseline"
+                if ctx.progress.is_epoch_end:        # the epoch's skill, for the next epoch's slow update
+                    st["epoch_skills"][str(epoch)] = skill
+                return self._done(ctx, st, rec, skill, name, out)
             # 1. the rollouts, as SkillOpt's results and trajectories
             success = float(p.get("success_score", 1.0))
+            if not records:                          # no rollout was scored (their environments failed)
+                rec["action"] = "skip_unscored"
+                if ctx.progress.is_epoch_end:
+                    skill = self._end_epoch(ctx, skill, st, rec)
+                return self._done(ctx, st, rec, skill, name, out)
             results = [rollout_result(r, r["input"], success) for r in records]
             for r in records:
                 view = conversation(r, current, int(p.get("obs_chars", 0)))
@@ -336,10 +359,13 @@ class SkillOptEvolver(Evolver):
                     rec["check"] = [i["problem"] for i in check["issues"][:3]]
                     cand_score = None
                 else:
-                    hard, soft = self._validate(ctx, candidate, st)
+                    scored = self._validate(ctx, candidate, st)
+                    hard, soft = scored if scored is not None else (None, None)
                     rec.update(selection_hard=hard, selection_soft=soft)
-                    cand_score = self._gate_score(hard, soft, candidate, p)
-                    if p.get("use_gate", True):
+                    cand_score = self._gate_score(hard, soft, candidate, p) if scored is not None else None
+                    if scored is None:               # no validation task was scored: the candidate is not taken
+                        rec["action"] = "reject_unscored"
+                    elif p.get("use_gate", True):
                         gate = evaluate_gate(candidate_skill=candidate, cand_hard=hard, current_skill=skill,
                                              current_score=st["current_score"], best_skill=st["best_skill"],
                                              best_score=st["best_score"], best_step=st["best_step"], global_step=n,
@@ -350,10 +376,11 @@ class SkillOptEvolver(Evolver):
                         gate = GateResult("force_accept", candidate, cand_score,
                                           candidate if better else st["best_skill"],
                                           cand_score if better else st["best_score"], n if better else st["best_step"])
-                    rec["action"] = gate.action
-                    skill = gate.current_skill
-                    st.update(current_score=gate.current_score, best_skill=gate.best_skill,
-                              best_score=gate.best_score, best_step=gate.best_step)
+                    if scored is not None:
+                        rec["action"] = gate.action
+                        skill = gate.current_skill
+                        st.update(current_score=gate.current_score, best_skill=gate.best_skill,
+                                  best_score=gate.best_score, best_step=gate.best_step)
                 entry = {"step": n, "action": rec["action"], "n_total": len(results),
                          "n_fail": sum(1 for r in results if not r["hard"]),
                          "failure_patterns": _extract_failure_patterns(results, str(out))}
@@ -364,6 +391,10 @@ class SkillOptEvolver(Evolver):
                 st["buffer"].append(entry)
             if ctx.progress.is_epoch_end:
                 skill = self._end_epoch(ctx, skill, st, rec)
+        return self._done(ctx, st, rec, skill, name, out)
+
+    def _done(self, ctx, st: dict, rec: dict, skill: str, name: str, out: Path) -> StepResult:
+        """The step's end: the skill handed back, the state and its record kept, the report written."""
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer")
         (ctx.workspace.adapter / name).write_text(skill)
@@ -371,8 +402,9 @@ class SkillOptEvolver(Evolver):
         rec.update(current_score=st["current_score"], best_score=st["best_score"], best_step=st["best_step"])
         st["history"].append(rec)
         self._save(ctx, st)
-        summary = (f"{rec['action']}: validation current {st['current_score']:.3f}, best {st['best_score']:.3f} "
-                   f"(step {st['best_step']})")
+        shown = lambda v: "none scored" if v is None else f"{v:.3f}"     # noqa: E731
+        summary = (f"{rec['action']}: validation current {shown(st['current_score'])}, best "
+                   f"{shown(st['best_score'])} (step {st['best_step']})")
         (out / "report.md").write_text(summary + "\n\n```json\n" + json.dumps(rec, indent=1) + "\n```\n")
         return StepResult("done", summary, extra={k: rec.get(k) for k in ("action", "rollout_hard", "selection_hard")})
 
@@ -403,21 +435,26 @@ class SkillOptEvolver(Evolver):
                 if slow and slow.get("slow_update_content") and p.get("slow_update_gate", False):
                     # The paper's protocol: the slow update passes the same validation gate as a step's edits.
                     candidate = replace_slow_update_field(skill, slow["slow_update_content"])
-                    hard, soft = self._validate(ctx, candidate, st)
-                    gate = evaluate_gate(candidate_skill=candidate, cand_hard=hard, current_skill=skill,
-                                         current_score=st["current_score"], best_skill=st["best_skill"],
-                                         best_score=st["best_score"], best_step=st["best_step"],
-                                         global_step=ctx.progress.step, cand_soft=soft,
-                                         metric=p.get("gate_metric", "hard"),
-                                         mixed_weight=float(p.get("gate_mixed_weight", 0.5)))
-                    skill = gate.current_skill
-                    st.update(current_score=gate.current_score, best_skill=gate.best_skill,
-                              best_score=gate.best_score, best_step=gate.best_step)
-                    rec.update(slow_update=gate.action, slow_update_selection_hard=hard)
+                    scored = self._validate(ctx, candidate, st)
+                    if scored is None or st["current_score"] is None:     # nothing scored to gate it with
+                        rec["slow_update"] = "reject_unscored"
+                    else:
+                        hard, soft = scored
+                        gate = evaluate_gate(candidate_skill=candidate, cand_hard=hard, current_skill=skill,
+                                             current_score=st["current_score"], best_skill=st["best_skill"],
+                                             best_score=st["best_score"], best_step=st["best_step"],
+                                             global_step=ctx.progress.step, cand_soft=soft,
+                                             metric=p.get("gate_metric", "hard"),
+                                             mixed_weight=float(p.get("gate_mixed_weight", 0.5)))
+                        skill = gate.current_skill
+                        st.update(current_score=gate.current_score, best_skill=gate.best_skill,
+                                  best_score=gate.best_score, best_step=gate.best_step)
+                        rec.update(slow_update=gate.action, slow_update_selection_hard=hard)
                 elif slow and slow.get("slow_update_content"):
                     # SkillOpt's code default: force-accepted into the current skill only; the best skill stays.
                     skill = replace_slow_update_field(skill, slow["slow_update_content"])
-                    st["cache"][skill_hash(skill)] = [st["current_score"], 0.0]
+                    if st["current_score"] is not None:
+                        st["cache"][skill_hash(skill)] = [st["current_score"], 0.0]
                     rec["slow_update"] = "force_accept"
                 else:
                     rec["slow_update"] = "no_content"
@@ -448,7 +485,8 @@ class SkillOptEvolver(Evolver):
         for label, text in (("prev", prev), ("curr", curr)):
             where = ctx.workspace.scratch / "slow_update" / label
             adapter = self._write(where / "adapter", ctx, {p.get("file", "ADAPTER.md"): text})
-            rows = ctx.tools["run_agent"](task_ids=ids, adapter=str(adapter))["results"]
+            rows = [r for r in ctx.tools["run_agent"](task_ids=ids, adapter=str(adapter))["results"]
+                    if unscored_cause(r) is None]          # an unscored run is no outcome of the skill's
             for row in rows:
                 view = conversation({**row, "trajectory": row.get("log")}, where, int(p.get("obs_chars", 0)))
                 write_prediction(where / "predictions" / str(row["id"]),
@@ -456,6 +494,8 @@ class SkillOptEvolver(Evolver):
                                  codex_summary=codex_trace({**row, "trajectory": row.get("log")}, where))
             results.append([rollout_result(row, st["tasks"][row["id"]], success) for row in rows])
             dirs.append(where)
+        both = {r["id"] for r in results[0]} & {r["id"] for r in results[1]}      # scored for both skills
+        items = [i for i in items if str(i["id"]) in both]
         pairs = build_comparison_pairs(results[0], results[1], items, prev_rollout_dir=str(dirs[0]),
                                        curr_rollout_dir=str(dirs[1]))
         return pairs, results[0], results[1], items, dirs
@@ -467,17 +507,22 @@ class SkillOptEvolver(Evolver):
 
         st = self._load(ctx)
         name = ctx.params.get("file", "ADAPTER.md")
-        if st["current_score"] is None:
-            return FinalResult(adapter=ctx.workspace.adapter, summary="no SkillOpt step ran; current adapter")
+        if st["current_score"] is None or st["best_skill"] is None:
+            return FinalResult(adapter=ctx.workspace.adapter, summary="no SkillOpt step ran (or none was scored on "
+                               "validation); current adapter")
         best, note = st["best_skill"], f"best skill (step {st['best_step']}, validation {st['best_score']:.3f})"
         if ctx.params.get("promote_final", True) and skill_hash(st["current_skill"]) != skill_hash(best):
             st["cache"].pop(skill_hash(st["current_skill"]), None)      # a real validation run, as SkillOpt does
             try:
-                hard, soft = self._validate(ctx, st["current_skill"], st)
+                scored = self._validate(ctx, st["current_skill"], st)
             except Exception as exc:                                    # noqa: BLE001 — keep the best skill
                 note += f"; the final skill's validation failed ({type(exc).__name__}: {exc})"
             else:
-                score = self._gate_score(hard, soft, st["current_skill"], ctx.params)
+                if scored is None:
+                    note += "; the final skill was not scored on validation (its environments failed)"
+                    scored = (float("-inf"), float("-inf"))
+                score = self._gate_score(*scored, st["current_skill"], ctx.params) \
+                    if scored[0] != float("-inf") else float("-inf")
                 if score > st["best_score"]:
                     best, note = st["current_skill"], f"final skill, promoted (validation {score:.3f} > {st['best_score']:.3f})"
                     st.update(best_skill=best, best_score=score, best_step="final")
@@ -486,8 +531,9 @@ class SkillOptEvolver(Evolver):
         return FinalResult(adapter=ctx.workspace.adapter, summary=note)
 
     # ---------- helpers ----------
-    def _validate(self, ctx, skill: str, st: dict) -> tuple[float, float]:
-        """(hard, soft) of a skill on the validation tasks, cached by the skill's hash."""
+    def _validate(self, ctx, skill: str, st: dict) -> tuple[float, float] | None:
+        """(hard, soft) of a skill on the validation tasks that were scored, cached by the skill's hash; None when none
+        was (their environments failed: not cached, so it is run again)."""
         from skillopt.utils import compute_score, skill_hash
 
         key = skill_hash(skill)
@@ -495,7 +541,10 @@ class SkillOptEvolver(Evolver):
             p = ctx.params
             ids = [json.loads(l)["id"] for l in (ctx.access.validation / "tasks.jsonl").read_text().splitlines() if l]
             adapter = self._write(ctx.workspace.scratch / "validation", ctx, {p.get("file", "ADAPTER.md"): skill})
-            rows = ctx.tools["run_agent"](task_ids=ids, adapter=str(adapter))["results"]
+            rows = [r for r in ctx.tools["run_agent"](task_ids=ids, adapter=str(adapter))["results"]
+                    if unscored_cause(r) is None]          # an unscored run is no score of the skill's
+            if not rows:
+                return None
             st["cache"][key] = list(compute_score([rollout_result(r, {}, float(p.get("success_score", 1.0)))
                                                    for r in rows]))
         return tuple(st["cache"][key])

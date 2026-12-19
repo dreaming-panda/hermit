@@ -12,6 +12,13 @@ The step's rollouts are GEPA's run of the selected parent on a training minibatc
 
 finalize hands back the candidate with the best mean validation score.
 Training State (state/gepa.json): the pool (texts, parent, validation score per task) and one record per step.
+
+A run that is not the agent's result (a task in its own environment whose environment failed: unscored, or unavailable
+once it failed deterministically; hermit.task.verify.unscored_cause) is no score: the minibatch is its scored tasks
+(none scored: the step is skipped), the child is compared with the parent on the tasks both have a score for (none:
+rejected), a candidate's validation scores are its scored tasks only, its mean theirs (none: no mean, below every
+candidate that has one), and the Pareto front is over the validation tasks some candidate has a score for (none: the
+best mean, else the parent).
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ import shutil
 from hermit.agent.base import trajectory
 from hermit.agent.evolver.base import Evolver, ask, FinalResult, StepContext, StepResult
 from hermit.agent.evolver.dependencies import missing_dependency
+from hermit.task.verify import unscored_cause
 
 
 def clip_middle(text: str, limit: int) -> str:
@@ -121,11 +129,15 @@ class GEPAEvolver(Evolver):
             parent = len(pool) - 1
         current = ctx.workspace.learning_material / "current"
         records = [json.loads(f.read_text()) for f in sorted((current / "tasks").glob("*.json"))]
+        unscored = sorted(str(r["id"]) for r in records if unscored_cause(r) is not None)
+        records = [r for r in records if unscored_cause(r) is None]          # the agent's results only
         minibatch = {r["id"]: float(r["judge"]["score"]) for r in records}
-        record = {"step": n, "parent": parent, "minibatch": minibatch}
+        record = {"step": n, "parent": parent, "minibatch": minibatch, **({"unscored": unscored} if unscored else {})}
 
         perfect = float(p.get("perfect_score", 1.0))
-        if p.get("skip_perfect_score", True) and all(s >= perfect for s in minibatch.values()):
+        if not minibatch:
+            record["outcome"] = "skipped: no task of the minibatch was scored (their environments failed)"
+        elif p.get("skip_perfect_score", True) and all(s >= perfect for s in minibatch.values()):
             record["outcome"] = "skipped: the parent is perfect on this minibatch"
         else:
             name = files[pool[parent].get("next_file", 0) % len(files)]      # GEPA's round robin, per candidate
@@ -179,31 +191,36 @@ class GEPAEvolver(Evolver):
                 else:
                     scores = self._scores(ctx, list(minibatch), candidate)
                     record["child_minibatch"] = scores
-                    better = sum(scores.values()) > sum(minibatch.values())
-                    if criterion == "improvement_or_equal":
-                        better = sum(scores.values()) >= sum(minibatch.values())
-                    if not better:
-                        record["outcome"] = (f"rejected: {sum(scores.values()):g} <= {sum(minibatch.values()):g} "
-                                             "on the minibatch")
+                    both = [t for t in minibatch if t in scores]      # scored for the parent and the child alike
+                    new, old = sum(scores[t] for t in both), sum(minibatch[t] for t in both)
+                    better = new > old if criterion != "improvement_or_equal" else new >= old
+                    if not both:
+                        record["outcome"] = "rejected: no task of the minibatch was scored for the child"
+                    elif not better:
+                        record["outcome"] = (f"rejected: {new:g} <= {old:g} on the minibatch"
+                                             + (f" ({len(both)} of {len(minibatch)} tasks scored for both)"
+                                                if len(both) < len(minibatch) else ""))
                     else:
                         pool.append({"files": child, "parent": parent, "step": n,
                                      "val": self._scores(ctx, val_ids, candidate)})
                         record["outcome"] = (f"accepted as candidate {len(pool) - 1}, validation mean "
-                                             f"{_mean(pool[-1]['val']):.3f}")
+                                             f"{_shown(_mean(pool[-1]['val']))}")
 
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer")
         # The next parent, handed back for the next step's rollouts.
         rng = random.Random(int(p.get("seed", 0)) * 100003 + n)
-        means = [_mean(c["val"]) for c in pool]
-        if strategy == "current_best":
-            nxt = max(range(len(pool)), key=lambda i: (means[i], -i))
+        means = [_rank(_mean(c["val"])) for c in pool]
+        front = {}
+        for tid in val_ids:                              # a task no candidate has a score for is on no front
+            had = [c["val"][tid] for c in pool if tid in c["val"]]
+            if had:
+                front[tid] = {i for i, c in enumerate(pool) if c["val"].get(tid) == max(had)}
+        if strategy == "current_best" or not front:
+            nxt = max(range(len(pool)), key=lambda i: (means[i], -i)) if any(
+                _mean(c["val"]) is not None for c in pool) else parent
         else:
             from gepa.gepa_utils import select_program_candidate_from_pareto_front
-            front = {}
-            for tid in val_ids:
-                best = max(c["val"].get(tid, 0.0) for c in pool)
-                front[tid] = {i for i, c in enumerate(pool) if c["val"].get(tid, 0.0) == best}
             nxt = select_program_candidate_from_pareto_front(front, means, rng)
         self._write(adapter, adapter, pool[nxt]["files"])
         record["next_parent"] = nxt
@@ -218,15 +235,19 @@ class GEPAEvolver(Evolver):
         pool = json.loads(state_file.read_text())["pool"] if state_file.exists() else []
         if not pool:
             return FinalResult(adapter=ctx.workspace.adapter, summary="no GEPA iteration ran; current adapter")
-        best = max(range(len(pool)), key=lambda i: (_mean(pool[i]["val"]), -i))
+        best = max(range(len(pool)), key=lambda i: (_rank(_mean(pool[i]["val"])), -i))
         self._write(ctx.workspace.adapter, ctx.workspace.adapter, pool[best]["files"])
         return FinalResult(adapter=ctx.workspace.adapter, summary=f"candidate {best} of {len(pool)}, the best "
-                           f"validation mean ({_mean(pool[best]['val']):.3f}; seed {_mean(pool[0]['val']):.3f})")
+                           f"validation mean ({_shown(_mean(pool[best]['val']))}; seed "
+                           f"{_shown(_mean(pool[0]['val']))})")
 
     @staticmethod
     def _scores(ctx, task_ids: list, adapter: Path | None = None) -> dict:
+        """The scores of the tasks run that are the agent's result: an unscored one (its environment failed) has
+        none."""
         args = {"task_ids": task_ids} | ({"adapter": str(adapter)} if adapter else {})
-        return {r["id"]: float(r["judge"]["score"]) for r in ctx.tools["run_agent"](**args)["results"]}
+        return {r["id"]: float(r["judge"]["score"]) for r in ctx.tools["run_agent"](**args)["results"]
+                if unscored_cause(r) is None}
 
     @staticmethod
     def _write(target: Path, source: Path, files: dict) -> Path:
@@ -241,5 +262,15 @@ class GEPAEvolver(Evolver):
         return target
 
 
-def _mean(scores: dict) -> float:
-    return sum(scores.values()) / len(scores) if scores else 0.0
+def _mean(scores: dict) -> float | None:
+    """The mean of a candidate's scored tasks; None when it has none."""
+    return sum(scores.values()) / len(scores) if scores else None
+
+
+def _rank(mean: float | None) -> float:
+    """A mean to compare: none ranks below every mean."""
+    return float("-inf") if mean is None else mean
+
+
+def _shown(mean: float | None) -> str:
+    return "none scored" if mean is None else f"{mean:.3f}"

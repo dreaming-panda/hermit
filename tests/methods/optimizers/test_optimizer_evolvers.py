@@ -305,3 +305,107 @@ def test_missing_dependency_requirements_match_pyproject_groups():
     message = str(missing_dependency("skillopt", "SkillOpt", "skillopt"))
     assert "--group skillopt" in message
     assert all(f"'{r}'" in message for r in METHOD_REQUIREMENTS["skillopt"])
+
+
+# --- runs that are not the agent's result (its environment failed: unscored) ------------------------------------------
+
+UNSCORED_PIPELINE = PIPELINE + '''
+import os
+
+BROKEN = set(os.environ.get("TOY_BROKEN", "").split(","))
+
+_run = run
+
+def run(task, adapter):
+    if task["id"] in BROKEN:            # the task's environment failed: no answer of the agent's
+        return RunOutput(output=None, cost_usd=0.0, tokens=0, extra={"unscored": "sandbox_failed"})
+    return _run(task, adapter)
+'''
+UNSCORED_JUDGE = JUDGE + '''
+from hermit.task.verify import Unscored
+
+_score = score
+
+def score(task, output):
+    if (output.extra or {}).get("unscored"):
+        raise Unscored("the rollout is not the agent's result")
+    return _score(task, output)
+'''
+
+
+def unscored_run(tmp: Path, evolver: str, params: dict, broken: list[str], monkeypatch) -> Config:
+    config = make_run(tmp, evolver, params)
+    (tmp / "pipeline.py").write_text(UNSCORED_PIPELINE)
+    (tmp / "judge.py").write_text(UNSCORED_JUDGE)
+    monkeypatch.setenv("TOY_BROKEN", ",".join(broken))
+    return config
+
+
+@pytest.mark.parametrize("broken", [["t01", "t09"],                                     # some train and val tasks
+                                    ["t08", "t09", "t10", "t11"],                       # the whole validation set
+                                    [f"t{i:02d}" for i in range(12)]])                  # every train and val task
+def test_gepa_leaves_unscored_runs_out_of_its_minibatch_validation_and_front(tmp_path, monkeypatch, broken):
+    """An unscored run is no score: the minibatch and the child's comparison are over the scored tasks, validation
+    scores are the scored tasks', the front over the tasks some candidate has a score for; a minibatch or a validation
+    set with none scored neither crashes the step nor scores 0."""
+    pytest.importorskip("gepa")
+    config = unscored_run(tmp_path, "gepa", {}, broken, monkeypatch)
+    summary, _ = train(config)
+    run = tmp_path / "runs" / "gepa-toy"
+    steps = [json.loads(l) for l in (run / "steps.jsonl").read_text().splitlines()]
+    assert summary["steps"] == 4 and all(s["status"] == "done" for s in steps)
+    state = json.loads((run / "workspace" / "state" / "gepa.json").read_text())
+    for c in state["pool"]:                                   # no unscored task has a validation score
+        assert not set(c["val"]) & set(broken)
+    for s in state["steps"]:
+        assert not set(s["minibatch"]) & set(broken) and not set(s.get("child_minibatch") or {}) & set(broken)
+    for s in steps:                                           # the step's mean is of its scored rollouts
+        assert set(s["rollout"]["unscored"]) == set(s["tasks"]) & set(broken)
+        assert not set(s["rollout"]["scores"]) & set(broken)
+        assert (s["rollout"]["mean_score"] is None) == (set(s["tasks"]) <= set(broken))
+    if len(broken) == 12:
+        assert all(s["outcome"].startswith("skipped: no task") for s in state["steps"])
+        assert len(state["pool"]) == 1 and "none scored" in summary["finalize"]
+    elif "t01" in broken:
+        assert len(state["pool"]) >= 2                        # it still learns from the scored tasks
+
+
+@pytest.mark.parametrize("broken", [["t01", "t09"], ["t08", "t09", "t10", "t11"],
+                                    [f"t{i:02d}" for i in range(12)]])
+def test_skillopt_leaves_unscored_runs_out_of_its_reflection_and_gate(tmp_path, monkeypatch, broken):
+    """An unscored run is no failure to reflect on and no score of a skill's: a validation set with none scored leaves
+    the step's update undone (no baseline to gate against) without crashing, and finalize keeps the adapter."""
+    pytest.importorskip("skillopt")
+    config = unscored_run(tmp_path, "skillopt", {"analyst_workers": 2, "minibatch_size": 2, "merge_batch_size": 2,
+                                                 "slow_update_samples": 4, "total_steps": 4}, broken, monkeypatch)
+    summary, _ = train(config)
+    run = tmp_path / "runs" / "skillopt-toy"
+    steps = [json.loads(l) for l in (run / "steps.jsonl").read_text().splitlines()]
+    assert summary["steps"] == 4 and all(s["status"] == "done" for s in steps)
+    state = json.loads((run / "workspace" / "state" / "skillopt.json").read_text())
+    actions = [h["action"] for h in state["history"]]
+    if set(broken) >= {"t08", "t09", "t10", "t11"}:           # no validation task scored: nothing gated
+        assert actions == ["skip_unscored_baseline"] * 4 and state["current_score"] is None
+        assert not state["cache"] and "current adapter" in summary["finalize"]
+    else:
+        assert actions[0] in ("accept_new_best", "accept") and state["best_score"] == 1.0
+        assert all(f"RULE_{k}" in (run / "checkout" / "ADAPTER.md").read_text() for k in KINDS)
+
+
+def test_eval_leaves_unscored_runs_out_of_its_mean_and_counts_them(tmp_path, monkeypatch):
+    """hermit eval: an unscored run counts in errors and unscored, never as 0 in mean_score (mean_all keeps that
+    figure); every run unscored: no mean, no crash, the card's table says so."""
+    config = unscored_run(tmp_path, "gepa", {}, ["t12", "t13"], monkeypatch)
+    summary = evaluate(config, "none", log=lambda *_: None)
+    assert (summary["errors"], summary["unscored"], summary["scored"]) == (2, 2, 2)
+    assert summary["mean_score"] == 0.0 and summary["mean_all"] == 0.0 and summary["solved_once"] == 0.0
+    rows = [json.loads(l) for l in (tmp_path / "runs" / "gepa-toy" / "eval" / "none" / "results.jsonl")
+            .read_text().splitlines()]
+    assert sorted(r["id"] for r in rows if r.get("unscored")) == ["t12", "t13"]
+    from hermit.harbor.report import report
+    figures = report(tmp_path / "runs" / "gepa-toy" / "eval" / "none")
+    assert figures["finished"] and figures["infra"] == 2 and figures["mean_score"] == 0.0
+    monkeypatch.setenv("TOY_BROKEN", "t12,t13,t14,t15")
+    summary = evaluate(config, "none", log=lambda *_: None)
+    assert summary["mean_score"] is None and summary["solved_once"] is None and summary["unscored"] == 4
+    assert report(tmp_path / "runs" / "gepa-toy" / "eval" / "none")["finished"]
