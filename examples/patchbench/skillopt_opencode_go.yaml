@@ -1,17 +1,19 @@
-# PatchBench with SkillOpt (benchmark.yaml: Modal CPU sandboxes, the agent's network closed; 20 train, 10 validation,
-# 43 test): the setting of ../workbuddy/code_closed/skillopt_opencode_go.yaml (the paper's SkillOpt hyperparameters;
-# OpenCode 2.2.6 with DeepSeek V4.1 Flash on OpenCode Go acting and learning). The reward is PatchBench's Solved
-# (0/1), so the gate's soft metric is the solve rate; `partial` (PoC, security, semantic) is beside it in each verdict.
+# PatchBench with SkillOpt (benchmark.yaml: Modal CPU sandboxes, the agent's network closed; all 213 tasks: 45 train,
+# 21 validation, 147 test, whole twin groups): the setting of ../workbuddy/code_closed/skillopt_opencode_go.yaml
+# (the paper's SkillOpt hyperparameters; OpenCode 2.2.6 with DeepSeek V4.1 Flash on OpenCode Go acting and
+# learning). The reward is PatchBench's Solved (0/1), so the gate's soft metric is the solve rate; `partial` (PoC,
+# security, semantic) is beside it in each verdict.
 #
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
+#   python -I examples/patchbench/utils/convert.py convert --split train --out <data>   # and val, test: the corpora
 #   hermit train --config examples/patchbench/skillopt_opencode_go.yaml        # again to resume
 #   hermit eval  --config examples/patchbench/skillopt_opencode_go.yaml --adapter final
 data:
   tasks: tasks.jsonl
-  train: splits/train.txt              # 20 tasks
-  val: splits/val.txt                  # 10 tasks: the gate
-  test: splits/test.txt                # 43 tasks
-  step_size: 20                        # every training task, one step an epoch
+  train: splits/train.txt              # 45 tasks
+  val: splits/val.txt                  # 21 tasks: the gate
+  test: splits/test.txt                # 147 tasks
+  step_size: 45                        # every training task, one step an epoch
   shuffle_seed: 42
 task_info: utils/task-info
 agent:

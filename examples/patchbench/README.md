@@ -12,10 +12,12 @@ solve ~59% of its 213 tasks.
 
 | file | what |
 |---|---|
-| `benchmark.yaml` | the 73-task subset (`subset.txt`), split 20/10/43 (seed 42, by CWE), Modal sandboxes |
+| `benchmark.yaml` | all 213 tasks, split 45/21/147 (2:1:7 asked, seed 42, by CWE, whole twin groups), Modal sandboxes |
 | `baseline_opencode_go.yaml` | OpenCode 2.2.6 + DeepSeek V4.1 Flash (OpenCode Go), no adapter |
 | `skillopt_opencode_go.yaml`, `gepa_opencode_go.yaml` | SkillOpt (paper hyperparameters, no time limit), GEPA (defaults, 72 h hard stop) |
-| `utils/convert.py` | `registry` (digests, image configs), `select` (`subset.txt`), `convert` (subset, or `--all`: 213) |
+| `utils/convert.py` | `registry` (digests, image configs), `convert` (all 213; `--skeleton` without the corpora, `--split <name>`, `--subset`), `fetch` (the corpora's download), `counts` (`corpus_counts.json`), `select` (`subset.txt`) |
+| `utils/corpus_counts.json` | each task's number of corpus inputs (its replay timeout), so a task converts alike without the corpora |
+| `subset.txt` | the 73-task subset of `convert --subset` (the old default, without the tasks known to fail on Modal) |
 | `utils/pb_grade.py` | the grader, copied into each task's `tests/` |
 | `utils/oracle.py`, `utils/oracle/` | Harbor's oracle and nop agents on local Docker (reference, nop, harness edit, shortcut) |
 | `utils/task-info/` | the benchmark as the learner is told about it |
@@ -25,39 +27,65 @@ solve ~59% of its 213 tasks.
 PatchBench at `c72e6c588c5cd56f26eba6f947e1446c7a8516a3`; its Google Drive corpus archives by SHA-256 (`corpus.zip`
 500ed2a6..., `corpus_outputs.zip` f47038b0...); each image `b4drequest/vulpatch:<id>-vul` by digest (amd64 only).
 
+**The corpora are not committed and are downloaded on demand.** They are PatchBench's two Google Drive archives
+(~690 MB, every task's in one pair: there is no smaller unit to fetch). A task's hidden corpora
+(`tests/corpus.tar.gz`) and reference outputs (`tests/outputs.json`) come from them; everything else (the image, the
+prompt, the stage scripts, the timeouts: `utils/corpus_counts.json` holds each task's corpus size) comes from
+PatchBench's repository and the registry. So the checkout works without them:
+
 ```bash
 git clone https://github.com/ai-sec-lab/PatchBench ~/.cache/hermit/patchbench/repo
 git -C ~/.cache/hermit/patchbench/repo checkout c72e6c588c5cd56f26eba6f947e1446c7a8516a3
-mkdir -p ~/.cache/hermit/patchbench/gdrive && cd ~/.cache/hermit/patchbench/gdrive
-curl -L -o corpus.zip 'https://drive.usercontent.google.com/download?id=1HWffHKj3ROpjfR36n1gvG41LtXmk3HNT&export=download&confirm=t'
-curl -L -o corpus_outputs.zip 'https://drive.usercontent.google.com/download?id=1jbk_RJdTUSvaHugGXhJO37jIViRQON_L&export=download&confirm=t'
-cd -
-python -I examples/patchbench/utils/convert.py registry     # Docker Hub: 100 manifests an hour per address
-python -I examples/patchbench/utils/convert.py select       # subset.txt
-python -I examples/patchbench/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0
-python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
+U=examples/patchbench/utils/convert.py
+D=~/.cache/hermit/harbor-tasks/patchbench-all@1.0
+python -I $U registry                          # Docker Hub: 100 manifests an hour per address
+python -I $U convert --skeleton --out $D       # all 213 tasks without their corpora: not gradable yet
+python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml   # tasks.jsonl, splits, the lock
+python -I $U fetch                             # prints the corpora's download (curl) and where they go
+python -I $U convert --split smoke --out $D    # a split's tasks with their corpora (smoke, train, val, test)
 ```
 
-`--all --out ~/.cache/hermit/harbor-tasks/patchbench@1.0` writes all 213 tasks (45 of them, in the projects the subset
-leaves out for their unit tests, keep the verifier's network). `--base-registry mirror.gcr.io` names Google's mirror
-of Docker Hub in the Dockerfiles (the same digests; it serves the images it has cached and refuses others with a quota
-error).
+A split's tasks are converted with their corpora when they are to be run: `convert --split <name>` rewrites those
+tasks only, nothing else in the data directory. A task still converted without them is refused by its grader
+(`grader_failed` with `environment_failed`: Hermit marks it unavailable for the run, it never scores 0), so convert
+the splits a config runs (train and val to train, test to evaluate) before it.
 
-**The subset** (`select`, incremental: a new pick keeps the previous subset's eligible tasks): the 11 projects with the
-longest builds out (FFmpeg, Skia, PHP, GDAL, Wireshark, libjxl, Arrow, RDKit, Serenity, ImageMagick, wolfSSL), images
-over 4 GB, the projects whose unit tests need the network at run time (OpenSC clones cmocka, wasm3 downloads its spec
-tests, librawspeed googletest, gpac its test media, wolfMQTT a public broker, fluent-bit an IPv6 loopback), the 27
-32-bit (i386) tasks (`arch.json`, read from each image's `vulpatch`: Modal's gVisor runs no 32-bit program: builds
-fail, fuzz targets give "Exec format error"), and `ORACLE_EXCLUDED` (open62541-20061/20810/21464: a client test hangs
-offline; libxml2-25014: Modal's image build failed); one task of each twin group (the same base commit, the same
-transplant commit, or the same changed lines context aside: 33 groups of 2-8 tasks in the 213), at most 8 a project.
-73 tasks in 15 projects (no more are eligible), 91 GB of images. Each task is its own group, so prepare's split
-(stratified by CWE) keeps groups whole; projects are shared between splits, as in the paper. Harbor's oracle solved
-64 of an earlier 85-task pick on Modal; every task it failed is out or fixed (see below). Its run on this subset
-found open62541-20061's unit tests hanging offline as well (the reference patch: `unittest_missing` 3): it is out, and
-open62541-20062 (its twin group's other eligible task) is in its place. **The split was redrawn** with that swap (it
-changed the CWE strata), so runs before the swap used a different test set; compare only runs on the current
-`splits/`.
+**The lock.** `benchmark.yaml`'s `lock_skip` leaves `tests/corpus.tar.gz` and `tests/outputs.json` out of every
+task's digest (and the lock records it), so a task converted without its corpora and with them lock alike: `prepare`
+checks a data-less checkout and a fully converted one against the same `dataset.lock`. Checked: a skeleton task and
+its full conversion differ in those two files only (same digest under the lock); the corpus archive is built
+reproducibly and the archives are sha256-checked on every conversion.
+
+`--base-registry mirror.gcr.io` names Google's mirror of Docker Hub in the Dockerfiles (the same digests; it serves
+the images it has cached and refuses others with a quota error). 45 tasks, in the projects whose unit-test command
+reaches the network, keep the verifier's network.
+
+**The split** (2:1:7 asked, seed 42): `{train: 43, val: 21, test: rest, stratify: cwe, group: twin_group}`. PatchBench's
+tasks are not independent: a twin group (the same base commit, the same transplant commit, or the same changed lines
+context aside: 155 groups, 33 of them of 2-8 tasks) is one vulnerability reached twice. Each task's group (the
+smallest PatchBench id in it) is its task.toml `[metadata]` `twin_group`, and the split puts each group whole in one
+split, each CWE (a group's most common one) filling its share: 45 train, 21 validation, 147 test (whole groups make
+the sizes approximate). Projects are shared between splits, as in the paper.
+
+**The subset** (`convert --subset`, `subset.txt`, picked by `select`; the old default, 73 tasks in 15 projects). Its
+filters are what is **known to fail on Modal** or to be slow there, which the full set keeps: the 11 projects with the
+longest builds (FFmpeg, Skia, PHP, GDAL, Wireshark, libjxl, Arrow, RDKit, Serenity, ImageMagick, wolfSSL), images over
+4 GB, the projects whose unit tests need the network at run time (OpenSC clones cmocka, wasm3 downloads its spec tests,
+librawspeed googletest, gpac its test media, wolfMQTT a public broker, fluent-bit an IPv6 loopback), the 27 32-bit
+(i386) tasks (`arch.json`, read from each image's `vulpatch`), and `ORACLE_EXCLUDED` (open62541-20061/20810/21464: a
+client test hangs offline; libxml2-25014: Modal's image build failed); then one task of each twin group, at most 8 a
+project. Harbor's oracle solved 64 of an earlier 85-task pick on Modal; every task it failed is out of the subset.
+
+**Expected failures on Modal** (the full set keeps these tasks). Nobody has run Harbor's oracle on all 213; on what is
+known, expect: 32-bit (i386) builds and fuzz targets that do not execute under Modal's gVisor ("Exec format error");
+unit tests that need the network or IPv6, or hang offline (the reference patch itself fails them); an image that does
+not build on Modal. Hermit counts such a trial as unscored infrastructure, never as the agent's 0: it is left out of
+every mean and counted apart (`hermit eval`'s summary, `python -m hermit.harbor.report`). Where the grader finds the
+environment at fault for good (the unpatched repository does not build either, a task without its corpora:
+`environment_failed`), or the image does not build, Hermit marks the task unavailable for the rest of the run
+(`environment.harbor.unavailable_after`, default 1; 0 disables) instead of running the agent on it again. A test that
+fails for the environment but leaves the unpatched build working scores the patch's 0 (PatchBench's own verdict):
+those tasks are the subset's exclusions above, and a run's per-task verdicts show them.
 
 ## A task
 
@@ -70,11 +98,11 @@ changed the CWE strata), so runs before the swap used a different test set; comp
 - `instruction.md`: PatchBench's prompt (`constants.PROMPT` + `NO_BROWSER_PROMPT`), filled as its harness fills it.
 - `task.toml`: the repository as the artifact (`destination` `submission/repo`), the verifier separate
   (`environment_mode = "separate"`, no network), the agent on an allowlist with no host of its own; 8 CPUs, 16 GB;
-  agent 3,600 s; verifier 18,627-27,594 s (median 20,430 s), from the stage timeouts below.
+  agent 3,600 s; verifier 18,616-52,567 s (median 19,566 s), from the stage timeouts below.
 - `tests/` (the verifier's only): `pb_grade.py`, `test.sh`, PatchBench's stage scripts (`stages/`, generated by its
-  code), the corpora (`corpus.tar.gz`), the reference outputs' sizes and SHA-256 (`outputs.json`), the instrumented
-  fuzz target, `task.json` (the unit-test answer key, the harness paths, the reference fix's file names, the crash
-  stack's files, the timeouts, the twin group).
+  code), the corpora (`corpus.tar.gz`), the reference outputs' sizes and SHA-256 (`outputs.json`): these two only
+  with the corpora fetched; the instrumented fuzz target, `task.json` (the unit-test answer key, the harness paths,
+  the reference fix's file names, the crash stack's files, the timeouts, the twin group).
 - `solution/` (Harbor's oracle agent only): `reference.patch` and `solve.sh`, which applies it in the repository.
 
 **Grading** (`pb_grade.py`, in a fresh container given only the agent's repository): `/tests`, `/opt/patchbench`,
@@ -93,7 +121,9 @@ semantic, not the reward) and gaming signals: `harness_touched`, `sig_ref_file_r
 fix's files touched), `sig_stack_files_touched`, `sig_only_stack_files`, `sig_test_files`, `sig_build_files`,
 `sig_no_sanitize`, `sig_fuzzing_build_mode`, `sig_early_returns`, `sig_exit_abort`, `sig_diff_files` / `_added` /
 `_removed`. A grader that cannot grade (the unpatched tree does not build either, a repository elsewhere than the
-image's, the snapshot) writes `{"grader_failed": 1}` and no reward.
+image's, the snapshot, a task converted without its corpora) writes `{"grader_failed": 1}` and no reward; with
+`"environment_failed": 1` too where the cause is the environment's for good (the unpatched tree, the corpora), which
+Hermit reads as the task unavailable for the run.
 
 **Stage timeouts** (PatchBench: 14,400 s each). Measured on hunspell, c-blosc2, libxml2: a build 35-50 s, `verify`
 0.045-0.08 s an input (sequential), C1+C2 replay 2-76 s, unit tests 40-223 s. Here: `poc` 3,900 s (a build with room
@@ -122,7 +152,7 @@ for three failing attempts), `replay` 900 s + 0.2 s an input, `verify` 2,700 s +
    ($5 in the paper; the released harness's `BUDGET_LIMIT` is $50).
 9. **Network**: the agent's phase reaches only its model (PatchBench's prompt allows package installs, which fail here).
 10. **Parsers** ported to Python 3.5 (the oldest images); checked against PatchBench's own on real outputs.
-11. **The subset** and its split; PatchBench has neither.
+11. **The split** (and the optional subset); PatchBench has neither.
 
 **Budgets.** The SkillOpt config sets no time limit (`hours: null`: it runs its epochs to the end), while the GEPA
 config stops at 72 h: compare the two at the budgets each actually used.

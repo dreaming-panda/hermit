@@ -1,29 +1,32 @@
-# PatchBench (arXiv 2609.04075, github.com/ai-sec-lab/PatchBench at c72e6c5), 73 of its 213 tasks (subset.txt) in
-# Modal CPU sandboxes: the environment.harbor settings this folder's configs share. C/C++ vulnerability patching in
-# OSS-Fuzz projects: each task's own image (OSS-Fuzz's toolchain, the vulnerable repository under /src, the PoC,
-# `vulpatch compile` / `vulpatch run`), PatchBench's prompt with the sanitizer report, the agent patching in place with
-# its network closed (an allowlist with no host of its own: Hermit adds its model's API; PatchBench forbids browsing).
-# The grader is PatchBench's own validation (utils/pb_grade.py) in a separate verifier: a fresh container of the image
-# given only the agent's repository (Harbor's artifact), the stages run by an unprivileged user with no network: the
-# original PoC, security validation (the crashing corpus C1), semantic validation (the benign corpus C2 without
-# sanitizer errors, the reference-patched outputs on its benign inputs, the project's unit tests). reward = 1 when the
-# task is solved (the paper's Solved), else 0; each stage's flag, `partial` and gaming signals (sig_*) beside it. A
-# grader that cannot grade writes no reward (infrastructure).
+# PatchBench (arXiv 2609.04075, github.com/ai-sec-lab/PatchBench at c72e6c5), all 213 tasks in Modal CPU sandboxes:
+# the environment.harbor settings this folder's configs share. C/C++ vulnerability patching in OSS-Fuzz projects: each
+# task's own image (OSS-Fuzz's toolchain, the vulnerable repository under /src, the PoC, `vulpatch compile` / `vulpatch
+# run`), PatchBench's prompt with the sanitizer report, the agent patching in place with its network closed (an
+# allowlist with no host of its own: Hermit adds its model's API; PatchBench forbids browsing). The grader is
+# PatchBench's own validation (utils/pb_grade.py) in a separate verifier: a fresh container of the image given only the
+# agent's repository (Harbor's artifact), the stages run by an unprivileged user with no network: the original PoC,
+# security validation (the crashing corpus C1), semantic validation (the benign corpus C2 without sanitizer errors, the
+# reference-patched outputs on its benign inputs, the project's unit tests). reward = 1 when the task is solved (the
+# paper's Solved), else 0; each stage's flag, `partial` and gaming signals (sig_*) beside it. A grader that cannot
+# grade writes no reward (infrastructure: unscored, never a 0).
 #
-# The subset (utils/convert.py select): the 11 projects with the longest builds left out (FFmpeg, Skia, PHP, GDAL,
-# Wireshark, ...), images over 4 GB, the projects whose unit tests need the network at run time (OpenSC, wasm3,
-# librawspeed, gpac, wolfMQTT, fluent-bit; four others' packages are installed at build time), 32-bit (i386) tasks
-# (Modal's gVisor runs no 32-bit program) and four tasks Harbor's oracle could not solve on Modal (ORACLE_EXCLUDED);
-# one task of each twin group (the same base commit, transplant commit or changed lines: one vulnerability reached
-# twice), at most 8 a project (15 projects, 73 tasks: no more are eligible). So no two tasks share a fix, and the
-# split below (stratified by CWE) keeps every group whole; projects are shared between splits, as in the paper.
+# Every task is in, those known to fail on Modal too (32-bit builds under gVisor, unit tests that need the network or
+# IPv6 or hang offline, an image that did not build: README): such a trial is unscored, left out of the means and
+# counted, and a task whose environment fails for good is unavailable for the rest of the run. `convert --subset`
+# (subset.txt: 73 tasks without them) is the old default. Twin groups (the same base commit, transplant commit or
+# changed lines: one vulnerability reached twice; task.toml's twin_group) are kept in one split each.
 #
-#   python -I examples/patchbench/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0
-#   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
+#   python -I examples/patchbench/utils/convert.py convert --skeleton --out ~/.cache/hermit/harbor-tasks/patchbench-all@1.0
+#   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml     # no corpora needed
+#   python -I examples/patchbench/utils/convert.py fetch                           # the corpora, on demand
+#   python -I examples/patchbench/utils/convert.py convert --split smoke --out ~/.cache/hermit/harbor-tasks/patchbench-all@1.0
 dataset:
-  ref: patchbench-subset@1.0           # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
-  data: ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0  # holds patchbench-subset/ (the 73 tasks of subset.txt)
-  split: {train: 20, val: 10, test: rest, seed: 42, stratify: cwe}  # ~2:1:6 with seed 42 (43 test tasks)
+  ref: patchbench-all@1.0              # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
+  data: ~/.cache/hermit/harbor-tasks/patchbench-all@1.0  # holds patchbench-all/ (the 213 tasks)
+  split: {train: 43, val: 21, test: rest, seed: 42, stratify: cwe, group: twin_group}  # 2:1:7 asked, whole twin
+                                       # groups (approximate sizes): 45 / 21 / 147
+  lock_skip: [tests/corpus.tar.gz, tests/outputs.json]  # the corpora, fetched on demand: a task converted without
+                                       # them (--skeleton) and with them lock alike
   smoke: [hunspell-58553, harfbuzz-10881]  # small images (0.7, 1.0 GB); checked with Harbor's oracle (utils/oracle.py)
 tasks_dir: tasks                       # the task directories (prepare's link)
 agent_timeout_sec: null                # each task's own limit (3,600 s)
@@ -32,8 +35,8 @@ environment:
   type: modal
   kwargs:
     app_name: hermit-patchbench        # the Modal app every sandbox of these configs runs under
-    sandbox_timeout_secs: 36000        # a sandbox's lifetime at most: the separate verifier's longest (27,594 s:
-                                       # the most benign inputs, replayed one at a time) with margin
+    sandbox_timeout_secs: 57600        # a sandbox's lifetime at most: the separate verifier's longest (52,567 s:
+                                       # libxml2-25014's 74,525 benign inputs, replayed one at a time) with margin
 verifier_timeout: infra                # each stage has its own timeout inside the grader (a stage out of time fails
                                        # the patch, as PatchBench's); Harbor's outer one is the host's, not the agent's
 disk_gate_gb: 0                        # no local Docker: its disk gate off

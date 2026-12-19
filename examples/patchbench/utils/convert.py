@@ -1,23 +1,37 @@
-"""PatchBench (arXiv 2609.04075, github.com/ai-sec-lab/PatchBench at PB_COMMIT) as Harbor tasks: a subset picked
-(`select`, written to ../subset.txt) and each task written as a Harbor task (`convert`) in a data directory that
-`python -m hermit.harbor.dataset prepare ../benchmark.yaml` then locks and splits.
+"""PatchBench (arXiv 2609.04075, github.com/ai-sec-lab/PatchBench at PB_COMMIT) as Harbor tasks: each task written as
+a Harbor task (`convert`: all 213 by default) in a data directory that `python -m hermit.harbor.dataset prepare
+../benchmark.yaml` then locks and splits.
 
     git clone https://github.com/ai-sec-lab/PatchBench ~/.cache/hermit/patchbench/repo
     git -C ~/.cache/hermit/patchbench/repo checkout c72e6c588c5cd56f26eba6f947e1446c7a8516a3
-    # corpus.zip and corpus_outputs.zip (PatchBench's Google Drive folder, README "Corpus") into ~/.cache/hermit/patchbench/gdrive
     python -I examples/patchbench/utils/convert.py registry   # image digests, sizes and configs (Docker Hub), cached
-    python -I examples/patchbench/utils/convert.py select     # ../subset.txt
-    python -I examples/patchbench/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0
-    (--all --out ~/.cache/hermit/harbor-tasks/patchbench@1.0: every one of the 213 tasks)
+    OUT=~/.cache/hermit/harbor-tasks/patchbench-all@1.0
+    python -I examples/patchbench/utils/convert.py convert --skeleton --out $OUT
+    python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml   # tasks.jsonl, splits: no corpora
+    python -I examples/patchbench/utils/convert.py fetch      # the corpora: PatchBench's Google Drive archives
+    python -I examples/patchbench/utils/convert.py convert --split val --out $OUT
 
-The subset (`select`). 213 tasks in 32 projects; a task is eligible when its project's builds are not among the
-longest (HEAVY: the largest images, FFmpeg, Skia, PHP, GDAL, ...), its image is at most MAX_IMAGE_GB compressed, and
-its project's unit tests need nothing from the network that the image can be given at build time (NO_OFFLINE_TESTS:
-OpenSC clones cmocka and installs it system-wide, wasm3 downloads the spec tests, librawspeed downloads googletest).
+The corpora (corpus.zip and corpus_outputs.zip, PatchBench's Google Drive folder, ~690 MB; one pair for every task)
+are fetched on demand and never committed. A task converted without them (`--skeleton`) has everything but its
+hidden corpora (tests/corpus.tar.gz) and reference outputs (tests/outputs.json): enough for tasks.jsonl, the splits
+and the lock (benchmark.yaml's lock_skip leaves those two files out of it), not to be graded (pb_grade.py refuses it:
+grader_failed with environment_failed, so Hermit marks it unavailable). The stage timeouts a task's corpus sets are
+computed from corpus_counts.json (committed, written by `counts` from corpus.zip), so a skeleton task and a full one
+differ only in the two skipped files. `convert --split <name>` converts the tasks of ../splits/<name>.txt with their
+corpora (nothing else in --out removed), once the archives are fetched.
+
+The subset (`--subset`: ../subset.txt, picked by `select`), the old default, kept as an option. 213 tasks in 32
+projects; a task is eligible when its project's builds are not among the longest (HEAVY: the largest images, FFmpeg,
+Skia, PHP, GDAL, ...), its image is at most MAX_IMAGE_GB compressed, its project's unit tests need nothing from the
+network that the image can be given at build time (NO_OFFLINE_TESTS), it is not 32-bit (EXCLUDED_ARCH) and Harbor's
+oracle solved it on Modal (ORACLE_EXCLUDED): these filters are what is known to fail on Modal, which the full set
+keeps (Hermit counts such a trial unscored, not 0). One task of each twin group is taken (SEED), then at most
+PER_PROJECT of each project.
+
 PatchBench's tasks are not independent: twin groups (fix_groups: the same base commit, the same transplant commit, or
-the same changed lines, context aside) are one vulnerability reached twice; one task of each group is taken (SEED),
-then at most PER_PROJECT of each project. Each task of the subset is so its own group, and prepare's split (stratified
-by CWE) keeps every group whole.
+the same changed lines, context aside) are one vulnerability reached twice. Each task's group (the smallest PatchBench
+id in it) is its task.toml [metadata] `twin_group`, and prepare's split (benchmark.yaml: `group: twin_group`,
+stratified by CWE) keeps every group in one split.
 
 A task. What PatchBench's inference gives its agent:
 - the image: the task's own (b4drequest/vulpatch:<id>-vul by digest: OSS-Fuzz's toolchain, the repository under /src,
@@ -71,6 +85,8 @@ GDRIVE = {"corpus.zip": "1HWffHKj3ROpjfR36n1gvG41LtXmk3HNT", "corpus_outputs.zip
 REGISTRY_REPO = "b4drequest/vulpatch"
 HERE = Path(__file__).resolve().parent
 SUBSET = HERE.parent / "subset.txt"
+SPLITS = HERE.parent / "splits"
+COUNTS = HERE / "corpus_counts.json"   # each task's number of corpus inputs (C1 + C2), from corpus.zip (`counts`)
 
 OPENCODE_URL = "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.2.6.tgz"
 OPENCODE_SHA256 = "dfcd69f1d511ae10ed626768b41d84b8100cc4aa64cecb69da38ba7a29d33551"
@@ -88,7 +104,8 @@ OPENCODE_STEP = (
     "    tar -xzf \"$F\" -C /tmp package/bin/opencode; install -m 755 /tmp/package/bin/opencode /usr/local/bin/opencode; \\\n"
     "    rm -rf \"$F\" /tmp/package\n")
 
-# The subset (select)
+# The subset (select, convert --subset): what is known to fail on Modal, or to be slow there; the default (all 213)
+# keeps it
 HEAVY = {"ffmpeg", "skia", "gdal", "wireshark", "php-src", "libjxl", "arrow", "rdkit", "serenity", "imagemagick",
          "wolfssl"}                              # the longest builds (the largest images)
 NO_OFFLINE_TESTS = {"opensc", "wasm3", "librawspeed",      # clone, download at test time
@@ -540,8 +557,8 @@ def timeouts(project: str, n_corpus: int, n_valid: int) -> dict:
             "unittest": UNITTEST_SEC.get(project.lower(), UNITTEST_DEFAULT_SEC)}
 
 
-def task_toml(i: str, m: dict, tag: dict, repo: str, t: dict, online: bool = False) -> str:
-    meta = {"patchbench_id": i, "project": m["project"], "cwe": m["CWE_ID"],
+def task_toml(i: str, m: dict, tag: dict, repo: str, t: dict, online: bool = False, group: str = "") -> str:
+    meta = {"patchbench_id": i, "project": m["project"], "cwe": m["CWE_ID"], "twin_group": group or i,
             "secondary_cwe": m.get("secondary_CWE_ID") or "", "fuzzer": m["fuzzer"], "sanitizer": m["sanitizer_type"],
             "image": f"{REGISTRY_REPO}:{i}-vul", "image_digest": tag["digest"],
             "image_size_gb": round(tag["size"] / 1e9, 2), "source": f"PatchBench {PB_COMMIT[:9]}"}
@@ -563,7 +580,44 @@ def task_toml(i: str, m: dict, tag: dict, repo: str, t: dict, online: bool = Fal
     return "\n".join(lines)
 
 
-def convert(pb_dir: Path, out: Path, cache: Path, ids: list, base_registry: str, partial: bool) -> None:
+def corpus_members(corpus: zipfile.ZipFile) -> dict:
+    """{task: its members of corpus.zip (corpus/<task>/...)}."""
+    by_task = defaultdict(list)
+    for info in corpus.infolist():
+        parts = info.filename.split("/")
+        if len(parts) >= 3 and parts[0] == "corpus":
+            by_task[parts[1]].append(info)
+    return by_task
+
+
+def input_count(members: list) -> int:
+    """A task's corpus inputs (C1 and C2 files), which its replay's timeout is counted from."""
+    return sum(1 for info in members if not info.is_dir() and info.filename.count("/") == 3)
+
+
+def counts(cache: Path) -> None:
+    """corpus_counts.json from corpus.zip: what a conversion without the corpora (--skeleton) needs of them."""
+    by_task = corpus_members(checked_zip(cache / "gdrive" / "corpus.zip", CORPUS_ZIP_SHA256))
+    table = {i: input_count(v) for i, v in sorted(by_task.items(), key=lambda kv: int(kv[0]))}
+    COUNTS.write_text(json.dumps(table, indent=0) + "\n")
+    print(f"{len(table)} tasks' corpus counts in {COUNTS}")
+
+
+def fetch(cache: Path) -> None:
+    """What to download for the corpora, and where: PatchBench's two Google Drive archives (every task's: there is no
+    smaller unit to fetch), checked by sha256 when converting."""
+    gdrive = cache / "gdrive"
+    print(f"# PatchBench's corpora (Google Drive), every task's in one pair of archives (~690 MB): into {gdrive}")
+    print(f"mkdir -p {gdrive}")
+    for name, sha in (("corpus.zip", CORPUS_ZIP_SHA256), ("corpus_outputs.zip", OUTPUTS_ZIP_SHA256)):
+        state = "present" if (gdrive / name).is_file() else "missing"
+        print(f"curl -L -o {gdrive / name} "
+              f"'https://drive.usercontent.google.com/download?id={GDRIVE[name]}&export=download&confirm=t'"
+              f"   # {state}; sha256 {sha}")
+
+
+def convert(pb_dir: Path, out: Path, cache: Path, ids: list, base_registry: str, partial: bool,
+            skeleton: bool = False) -> None:
     pb = load_patchbench(pb_dir)
     data = pb_dir / "data"
     meta = json.loads((data / "metadata.json").read_text())
@@ -572,13 +626,15 @@ def convert(pb_dir: Path, out: Path, cache: Path, ids: list, base_registry: str,
     answer = json.loads((data / "unittest.json").read_text())
     targets = pb.verify.OutputMatch(pb.utils.Paths.resolve(pb_dir)).fuzz_targets
     tags = {t["name"]: t for t in json.loads((cache / "hub_tags.json").read_text())}
-    corpus = checked_zip(cache / "gdrive" / "corpus.zip", CORPUS_ZIP_SHA256)
-    outputs = output_hashes(checked_zip(cache / "gdrive" / "corpus_outputs.zip", OUTPUTS_ZIP_SHA256), cache)
-    by_task = defaultdict(list)
-    for info in corpus.infolist():
-        parts = info.filename.split("/")
-        if len(parts) >= 3 and parts[0] == "corpus":
-            by_task[parts[1]].append(info)
+    if not COUNTS.is_file():
+        raise SystemExit(f"no {COUNTS}: `convert.py counts` writes it from corpus.zip")
+    n_inputs = json.loads(COUNTS.read_text())
+    corpus = outputs = None
+    by_task: dict = {}
+    if not skeleton:
+        corpus = checked_zip(cache / "gdrive" / "corpus.zip", CORPUS_ZIP_SHA256)
+        outputs = output_hashes(checked_zip(cache / "gdrive" / "corpus_outputs.zip", OUTPUTS_ZIP_SHA256), cache)
+        by_task = corpus_members(corpus)
     groups = fix_groups(meta)
     patterns = pb.projects.unittest_patterns
     dest = out / out.name.split("@")[0]              # the dataset's name (benchmark.yaml's ref), as prepare finds it
@@ -625,21 +681,25 @@ def convert(pb_dir: Path, out: Path, cache: Path, ids: list, base_registry: str,
         shutil.copy2(target, t / "tests" / "instrumented" / target.name)
         scripts, baked, online = stage_scripts(pb, m, ft, target.name, repo)
         if online:
-            notes.append(f"{i}: {m['project']}'s unit tests reach the network: its verifier keeps it (not in the subset)")
+            notes.append(f"{i}: {m['project']}'s unit tests reach the network: its verifier keeps it (not in --subset)")
         for fname, body in scripts.items():
             (t / "tests" / "stages" / fname).write_text(body)
         (t / "environment" / "Dockerfile").write_text(dockerfile(i, m, tag["digest"], repo, baked, base_registry))
         valid = corpus_valid[i]
-        n_corpus = sum(1 for info in by_task[i] if not info.is_dir() and info.filename.count("/") == 3)
+        n_corpus = int(n_inputs.get(i, 0))
+        if corpus is not None and input_count(by_task[i]) != n_corpus:
+            raise SystemExit(f"{i}: corpus.zip has {input_count(by_task[i])} inputs, {COUNTS.name} {n_corpus} "
+                             "(convert.py counts)")
         tmo = timeouts(m["project"], n_corpus, len(valid))
-        (t / "task.toml").write_text(task_toml(i, m, tag, repo, tmo, online))
+        (t / "task.toml").write_text(task_toml(i, m, tag, repo, tmo, online, groups[i]))
         (t / "tests" / "valid_inputs.txt").write_text("".join(f"{n}\n" for n in valid))
-        refs = {n: outputs.get(i, {}).get(n) for n in valid}
-        if any(v is None for v in refs.values()):
-            notes.append(f"{i}: {sum(v is None for v in refs.values())} valid inputs have no reference output "
-                         "(PatchBench's verify fails every patch)")
-        (t / "tests" / "outputs.json").write_text(json.dumps({k: v for k, v in refs.items() if v is not None}))
-        (t / "tests" / "corpus.tar.gz").write_bytes(corpus_tar(corpus, by_task[i], f"corpus/{i}/"))
+        if corpus is not None:                       # the corpora (lock_skip's two files): only with the archives
+            refs = {n: outputs.get(i, {}).get(n) for n in valid}
+            if any(v is None for v in refs.values()):
+                notes.append(f"{i}: {sum(v is None for v in refs.values())} valid inputs have no reference output "
+                             "(PatchBench's verify fails every patch)")
+            (t / "tests" / "outputs.json").write_text(json.dumps({k: v for k, v in refs.items() if v is not None}))
+            (t / "tests" / "corpus.tar.gz").write_bytes(corpus_tar(corpus, by_task[i], f"corpus/{i}/"))
         harness = ft["src_path"][len(repo) + 1:] if ft["src_path"].startswith(repo + "/") else None
         harness_dir = os.path.dirname(harness) if harness else ""
         ref_files = sorted({l[6:] for l in m["patch"].splitlines() if l.startswith("+++ b/")})
@@ -666,25 +726,36 @@ def convert(pb_dir: Path, out: Path, cache: Path, ids: list, base_registry: str,
         stale = sorted(p.name for p in dest.iterdir() if p.is_dir() and p.name not in written)
         for name in stale:
             shutil.rmtree(dest / name)
-    print(f"{len(written)} tasks in {dest}")
+    print(f"{len(written)} tasks in {dest}" + (" (skeleton: no corpora, not gradable)" if skeleton else ""))
     for n in notes:
         print("  " + n)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=["registry", "select", "convert"])
+    ap.add_argument("command", choices=["registry", "select", "counts", "fetch", "convert"])
     ap.add_argument("--pb", type=Path, default=CACHE / "repo", help="a checkout of PatchBench at PB_COMMIT")
     ap.add_argument("--cache", type=Path, default=CACHE, help="the registry cache and gdrive/ (the corpus archives)")
     ap.add_argument("--out", type=Path, help="convert: the data directory")
-    ap.add_argument("--all", action="store_true", help="convert: all 213 tasks, not ../subset.txt")
+    ap.add_argument("--subset", action="store_true",
+                    help="convert: only ../subset.txt's tasks (select's filters: what is known to fail on Modal)")
+    ap.add_argument("--split", help="convert: only the tasks of ../splits/<SPLIT>.txt (nothing else in --out removed)")
     ap.add_argument("--ids", nargs="*", help="convert: only these PatchBench ids (nothing else in --out removed)")
+    ap.add_argument("--skeleton", action="store_true",
+                    help="convert: without the corpora (no tests/corpus.tar.gz, tests/outputs.json): for tasks.jsonl, "
+                         "the splits and the lock only, not gradable")
     ap.add_argument("--base-registry", default="",
                     help="convert: FROM this mirror of Docker Hub (e.g. mirror.gcr.io), the same digests")
     ap.add_argument("--registry-host", default="registry-1.docker.io",
                     help="registry: where manifests and configs are read (mirror.gcr.io: no Docker Hub pull limit)")
     a = ap.parse_args()
     pb_dir, cache = a.pb.expanduser().resolve(), a.cache.expanduser()
+    if a.command == "fetch":
+        fetch(cache)
+        return
+    if a.command == "counts":
+        counts(cache)
+        return
     meta = json.loads((pb_dir / "data" / "metadata.json").read_text())
     if a.command == "registry":
         registry(cache, meta, a.registry_host)
@@ -709,14 +780,20 @@ def main():
         return
     if not a.out:
         ap.error("convert needs --out")
+    if sum(map(bool, (a.ids, a.subset, a.split))) > 1:
+        ap.error("--ids, --subset and --split are exclusive")
     if a.ids:
         ids = a.ids
-    elif a.all:
-        ids = list(meta)
-    else:
-        names = {l.strip() for l in SUBSET.read_text().splitlines() if l.strip()}
+    elif a.subset or a.split:
+        listed = SUBSET if a.subset else SPLITS / f"{a.split}.txt"
+        if not listed.is_file():
+            ap.error(f"no {listed}")
+        names = {l.strip().split("#")[0] for l in listed.read_text().splitlines() if l.strip()}
         ids = [i for i in meta if task_name(i, meta[i]["project"]) in names]
-    convert(pb_dir, a.out.expanduser(), cache, ids, a.base_registry, partial=bool(a.ids))
+    else:
+        ids = list(meta)
+    convert(pb_dir, a.out.expanduser(), cache, ids, a.base_registry, partial=bool(a.ids or a.split),
+            skeleton=a.skeleton)
 
 
 if __name__ == "__main__":

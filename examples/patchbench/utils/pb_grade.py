@@ -32,7 +32,10 @@ stage's flag, `partial` (the mean of PoC, security and semantic validation) and 
 `verify` and `unittest` run only when the first stages pass (they cannot change the verdict otherwise), unless
 PATCHBENCH_GRADE_ALL=1. A grader that cannot grade (the snapshot, the corpus, a repository not where PatchBench finds
 it, the unpatched tree not building either) writes no `reward` (grader_failed): Hermit counts that trial as
-infrastructure, not as a 0.
+infrastructure, not as a 0. Where the cause is the task's environment and runs no better again (the unpatched tree
+does not build either; a task converted without its corpora, convert.py --skeleton) it also writes
+`environment_failed` 1: Hermit then marks the task unavailable for the rest of the run instead of running it again
+(environment.harbor.unavailable_after).
 """
 import grp  # noqa: F401  (imported now: shutil.chown imports it, after a stage could have written /usr/local)
 import hashlib
@@ -63,6 +66,10 @@ COMPILE_LOG_TAIL = 100 * 1024
 
 class GraderFailed(Exception):
     """The grader could not grade: no reward (infrastructure, not the agent's result)."""
+
+
+class EnvironmentFailed(GraderFailed):
+    """... for a cause of the task's environment that runs no better again (environment_failed)."""
 
 
 def read(path):
@@ -661,6 +668,10 @@ def compare_outputs(task, out_dir):
 
 def grade():
     task = json.loads(read(os.path.join(TESTS, "task.json")))
+    missing = [n for n in ("corpus.tar.gz", "outputs.json") if not os.path.isfile(os.path.join(TESTS, n))]
+    if missing:                                       # a skeleton task (convert.py --skeleton): never gradable
+        raise EnvironmentFailed("the task was converted without its corpora (no %s): convert it with them "
+                                "(convert.py convert --split ...)" % ", ".join(missing))
     user = pwd.getpwnam(USER)
     env = stage_env(user)
     repo = read(os.path.join(PB, "repo")).strip()
@@ -731,7 +742,7 @@ def grade():
         check = stage("build_only", t["poc"], env, workdir, user)
         restore(user)
         if b"vulpatch compile succeeded on attempt" not in check.stdout:
-            raise GraderFailed("the unpatched repository does not build either: the environment, not the patch")
+            raise EnvironmentFailed("the unpatched repository does not build either: the environment, not the patch")
         replay = Proc(poc.stdout, poc.stderr, poc.returncode if poc.returncode else 1)
     else:
         give_corpus()
@@ -806,6 +817,8 @@ def main():
     except Exception as exc:                          # GraderFailed or a bug of the grader: no reward
         say("grader failed: %s: %s" % (type(exc).__name__, exc))
         rewards, details = {"grader_failed": 1}, {"error": "%s: %s" % (type(exc).__name__, exc)}
+        if isinstance(exc, EnvironmentFailed):        # deterministic: Hermit marks the task unavailable
+            rewards["environment_failed"] = 1
     rewards["grade_seconds"] = round(time.time() - start, 1)
     with open(os.path.join(LOGS, "details.json"), "w") as f:
         json.dump(details, f, indent=2, sort_keys=True)

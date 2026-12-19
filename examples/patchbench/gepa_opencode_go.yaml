@@ -1,19 +1,20 @@
-# PatchBench with GEPA (benchmark.yaml: Modal CPU sandboxes, the agent's network closed; 20 train, 10 validation,
-# 43 test): OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) on an OpenCode Go subscription acts and learns,
-# with GEPA's defaults: reflection minibatches of 3, a child kept only if it beats its parent there (the mean reward:
-# Solved, 0/1), then scored on the 10 validation tasks, the next parent by Pareto selection over them; 4 epochs
-# (28 steps). As ../workbuddy/code_closed/gepa_opencode_go.yaml.
+# PatchBench with GEPA (benchmark.yaml: Modal CPU sandboxes, the agent's network closed; all 213 tasks: 45 train,
+# 21 validation, 147 test, whole twin groups): OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) on an
+# OpenCode Go subscription acts and learns, with GEPA's defaults: reflection minibatches of 3, a child kept only if
+# it beats its parent there (the mean reward: Solved, 0/1), then scored on the 21 validation tasks, the next parent by
+# Pareto selection over them; 4 epochs (60 steps). As ../workbuddy/code_closed/gepa_opencode_go.yaml.
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
+#   python -I examples/patchbench/utils/convert.py convert --split train --out <data>   # and val, test: the corpora
 #   hermit train --config examples/patchbench/gepa_opencode_go.yaml        # again to resume
 #   hermit eval  --config examples/patchbench/gepa_opencode_go.yaml --adapter final
 #   hermit eval  --config examples/patchbench/baseline_opencode_go.yaml --adapter none   # paired baseline
 data:
   tasks: tasks.jsonl
-  train: splits/train.txt              # 20 tasks
-  val: splits/val.txt                  # 10 tasks: the gate
-  test: splits/test.txt                # 43 tasks
+  train: splits/train.txt              # 45 tasks
+  val: splits/val.txt                  # 21 tasks: the gate
+  test: splits/test.txt                # 147 tasks
   step_size: 3                         # GEPA's reflection minibatch (its default)
   shuffle_seed: 42
 task_info: utils/task-info

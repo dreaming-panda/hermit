@@ -1,18 +1,20 @@
-# PatchBench (benchmark.yaml: 73 tasks in Modal CPU sandboxes, the agent's network closed, a separate verifier), the
+# PatchBench (benchmark.yaml: all 213 tasks in Modal CPU sandboxes, the agent's network closed, a separate verifier), the
 # baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) and no
-# adapter, once each, each task's own time. The reward is PatchBench's Solved (0/1): its mean is the paper's solve rate.
+# adapter, once each, each task's own time. The reward is PatchBench's Solved (0/1): its mean is the paper's solve rate,
+# over the scored trials (a trial whose environment failed is unscored and counted apart, not a 0: README). The
+# tasks run must be converted with their corpora first (convert.py fetch, then convert --split <name>).
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none \
 #       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none \
-#       data.test=splits/val.txt trainer.run_name=opencode-go-val         # then the 10 validation tasks
-#   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none   # the 43 test tasks
+#       data.test=splits/val.txt trainer.run_name=opencode-go-val         # then the 21 validation tasks
+#   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none   # the 147 test tasks
 data:
   tasks: tasks.jsonl
   train: splits/smoke.txt              # placeholder: hermit eval trains nothing
-  test: splits/test.txt                # 43 tasks
+  test: splits/test.txt                # 147 tasks
 task_info: utils/task-info
 agent:
   base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
