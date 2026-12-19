@@ -16,7 +16,7 @@ data:
   test: ../utils/benchmark/clean/splits/test.txt       # 242
   step_size: 3                         # GEPA's reflection minibatch (its default)
   shuffle_seed: 42
-task_info: ../utils/benchmark/task-info/
+task_info: ../utils/benchmark/task-info-clean/  # the clean set: no "stronger result" option, Nov 2025 - Jun 2026
 agent:
   base: opencode                                 # OpenCode in a workspace, in a bubblewrap sandbox
   concurrency: 8                                 # sessions at once: the Go plan's windows are the limit

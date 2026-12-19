@@ -105,3 +105,8 @@ expected choice, as SkillOpt's fail reason does. A session that ran out of its t
 3. **The training questions keep one choice order** every epoch (SkillOpt reshuffles them each epoch).
 4. **900 s a question, no retry** (above).
 5. **The clean variant** is not the paper's: a set of its own, without the shortcut.
+
+The clean configs give the learner `utils/benchmark/task-info-clean/` (the clean set's months, no "stronger result"
+option). The clean runs of December 2026 (SkillOpt, GEPA and the baselines, with DeepSeek-V4.1-Flash and hy4-flash)
+used `task-info/`, the paper variant's description, which mentions that option; it names the option, not its answer,
+and every arm of those comparisons saw the same text.
