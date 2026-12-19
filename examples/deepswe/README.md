@@ -63,21 +63,10 @@ Two things are Hermit's:
   an agent that commits everything commits them too, and an arm with an adapter would otherwise be graded on a tree
   with those files and an arm with none without them. No task's reference solution or test patch touches them.
 - `utils/judge.py`: DeepSWE's verifier writes reward -1 when its grader crashed (no test graded), which the environment
-  judge would score as the agent's -1. The judge records such a trial as no score (`Unscored`): `python -m
-  hermit.harbor.report` counts it as infra, apart from the trials its pass@1 is over, and `hermit eval`'s `mean_score`
-  counts it as 0. The run does not run it again by itself. For a score in their place, run the agent again (a new
-  attempt, not a regrade of what was collected) on the eval's rows that crashed (`data.test`, a file naming them all),
-  once for each crashed trial (`eval.repeats=1`, and a rerun more for a row that crashed in more than one repeat),
-  with the eval's own `--adapter` (`none`, or the same adapter directory), each rerun under a run of its own (a run
-  name already used, the eval's or an earlier rerun's, would write over its `results.jsonl` and `summary.json`):
-
-  ```bash
-  hermit eval --config examples/deepswe/baseline/<p>.yaml --adapter <the eval's> data.test=<a file naming the rows> \
-    eval.repeats=1 trainer.run_name=<p>-rerun environment.harbor.jobs_dir=~/.cache/hermit/harbor/jobs/deepswe-<p>-rerun
-  ```
-
-  The eval's folder still counts those trials as infra; the rerun's folder (`runs/<p>-rerun/eval/<the adapter's
-  name>/`) holds their scores.
+  judge would score as the agent's -1. The grader runs the hidden tests on the agent's change, which can make it fail
+  (a patch that breaks the test runner, a test session that crashes), so the judge scores such a trial 0, with
+  `grader_crashed` in its verdict for a count: it stays in every mean, as the agent's result. A run whose environment
+  failed (its image, its sandbox, its driver) is infra and unscored before the judge reads any reward.
 
 ## Baseline
 
@@ -87,8 +76,8 @@ hermit eval --config examples/deepswe/baseline/codex.yaml --adapter none
 
 113 trials, once each. The score is the `pass_at_1` of `python -m hermit.harbor.report` on the eval's folder
 (`examples/deepswe/baseline/runs/codex-baseline/eval/none/`), over the trials that are the agent's result; the
-summary's `mean_score` counts an infra trial as 0. Published DeepSWE numbers average pass@1 over several attempts
-per task, and the count differs between reports: set `eval.repeats` to that of the report compared against.
+summary's `mean_score` leaves an infra trial out (`mean_all` counts it 0). Published DeepSWE numbers average pass@1
+over several attempts per task, and the count differs between reports: set `eval.repeats` to that of the report compared against.
 
 The two smoke tasks run apart from the baseline's run and trials, as SWE-bench Verified's do:
 

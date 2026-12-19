@@ -106,3 +106,8 @@ attack-resistance/utility tradeoff, not uniform improvement or statistical signi
 ```{literalinclude} ../../hermit/agent/evolver/methods/she/evolver.yaml
 :language: yaml
 ```
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+is a failed run here (its status is not `ok`), as any other failure; SHE's own metrics count it so.

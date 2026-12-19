@@ -6,6 +6,20 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Breaking
 
+- A run that is not the agent's result (its environment failed: `unscored`, after `environment.harbor.infra_retries`;
+  or a task marked `unavailable`) is counted, never scored. `hermit eval`'s `mean_score` and `solved_once` are over the
+  scored runs only (null when none is) and its summary adds `scored`, `unscored`, `unavailable`, `unavailable_tasks`
+  and `mean_all` (every run, an unscored one as 0: the old `mean_score`); a training step's mean, the learning
+  material's and `python -m hermit.harbor.report`'s `mean_score` leave such runs out too, and a learner's `run_agent`
+  result says `unscored`; the card's evaluation table, the eval's and each step's log give `mean_all` and the counts
+  beside the mean. GEPA and SkillOpt leave unscored runs out and compare candidates paired, on the tasks scored for
+  every candidate compared: GEPA's minibatch acceptance, its validation ranking, Pareto front and final choice,
+  SkillOpt's reflection, gate, final promotion and slow-update pairs; a minibatch or validation set with none scored is
+  skipped instead of scored 0. Failures the agent can cause stay its 0: SWE-bench Pro V2's
+  `collect_failed`, DeepSWE's grader crash (reward -1, now `grader_crashed`), Harvey LAB's judge refusals. Compare arms
+  paired, on the tasks scored in every arm (`python -m hermit.harbor.report --paired <eval>...`), and give `mean_all`
+  and the unscored and unavailable counts beside every figure.
+
 - The robot benchmarks and ASPIRE no longer share code: a benchmark holds nothing of a method, and ASPIRE nothing of
   a benchmark. The engine Robosuite and LIBERO run on (the simulator service, `bin/sim`, the neutral task functions,
   the judge, the task writer, the row view) is `examples/cap_harness/`, which RoboDojo's service also builds on;
@@ -142,6 +156,29 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   again when a task file's mode was other than 644 or 755 or a task holds a link.
 
 ### Added
+
+- The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format
+  error, a verifier's `environment_failed` beside no reward, as a grader writes when the unpatched tree fails too;
+  never a transient cause: rate limits, timeouts, connection resets, 5xx, DNS, quotas, capacity) is run again once
+  after `infra_wait_s`, and after `environment.harbor.unavailable_after` such failures (default 2; 0 never) it is
+  `unavailable` for the rest of the run: skipped by later rollouts and evals, no environment started and no agent run.
+  The memo is the run's `unavailable.json` (a resumed run and its evals read it), or a file a benchmark's configs share
+  (`environment.harbor.unavailable_file`, so a baseline and a method skip the same tasks); an entry is dropped when its
+  task's files change. `environment.harbor.required_files` (globs every task must have, such as data fetched on demand)
+  refuses a run whose tasks lack them, or with `missing_data: skip` marks them unavailable up front, as does a task's
+  `[metadata] unavailable`.
+- `python -m hermit.harbor.report --paired <eval>...`: the arms' means on the tasks scored in every arm, with each
+  arm's `mean_all` and unscored and unavailable counts.
+- `dataset.split.group`: a `[metadata]` field whose tasks stay in one split (a project, a shared fix): whole groups fill
+  train, then val, the rest test, in a seeded order, each stratum (a group's most common `stratify` value) its share;
+  the sizes approximate, the actual ones printed and written to `splits/`; a split with a positive target is never
+  left empty silently (filled again without strata, else refused).
+- `dataset.lock_skip`: globs of task files left out of the lock's digests (and recorded in it), so a task converted
+  without its gated or large data and one converted with it lock alike; `dataset check --benchmark` checks a lock
+  against the benchmark's `lock_skip`, never the lock's own list.
+- CyberGym-E2E's patch-only setting takes all 920 tasks (split by project), PatchBench all 213 (split by twin group);
+  their data is fetched a split at a time (`convert.py fetch`, `convert --split`), and each one's old subset is an
+  option.
 
 - `dataset.split.stratify` (`hermit.harbor.dataset`): a task.toml `[metadata]` field (a category) whose groups each
   give train, val and test their share (largest remainders, the same totals, seeded). With a plain seeded shuffle a

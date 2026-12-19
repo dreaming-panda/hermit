@@ -106,8 +106,10 @@ What a run keeps, and what a learner reads:
 
 A session whose user failed (the simulator raised or gave no valid score) is not the agent's result: `extra.infra =
 user_failed`, which the run runs again in a fresh environment (`environment.harbor.infra_retries`) and, failing again,
-records as a failed run (`judge_error`), not as the agent's 0, though the means count it as 0 (`hermit eval`'s
-`mean_score`, a step's `mean_score` in its learning material and in `steps.jsonl`). It is not run again when no run
+records as a failed run (`judge_error`), not as the agent's 0: the means leave it out and count it (`hermit eval`'s
+`mean_score` and `unscored`, a step's `mean_score` and `unscored` in its learning material and in `steps.jsonl`), and
+`hermit eval`'s `mean_all` counts it 0. A user that fails on what the agent did (a transcript too long for it) cannot
+be told apart from one whose provider failed, so give `mean_all` and the unscored count beside each figure. It is not run again when no run
 could do better: an image without python3 3.8 (a probe that failed otherwise is run again), a task that needs a
 companion container, a user model that cannot serve as configured (a key not set). So is a Codex session that was
 infra. A session that ran out of its time before the user's verdict is the agent's result, score 0, as AHE-Beta rates a

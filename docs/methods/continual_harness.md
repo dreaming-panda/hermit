@@ -75,3 +75,9 @@ With Codex and GPT-5.6-Luna acting and refining on a ChatGPT login
 0.477 against 0.390 for the initial skill (+8.7 [+1.7, +15.7]) and 0.611 for Harness² (−13.4 [−20.3, −6.4]): what
 that model gets wrong is mostly the answer's form, which leaves a clean trajectory, so without the verdict the
 Refiner has little to see.
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+shows the learner its status and score (0) as a failed run; the Refiner may write a note about it. Its means are the
+Trainer's, which leave it out.

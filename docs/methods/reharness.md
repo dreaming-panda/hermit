@@ -211,3 +211,9 @@ the session's `AGENTS.md`: `ADAPTER.md` and the retrieved reflections below it, 
 starts. The bank and the retrieval code are [`internal`](../framework/adapter-manifest.md#internal): the session
 gets the retrieved reflections, never the bank. The [CL-Bench](../recipes/clbench.md) and [OfficeQA](../recipes/officeqa.md) recipes describe the tasks'
 data, models and scoring.
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+shows its score (0) and its status in the trajectory's `[OUTCOME]` block; the learner reads it as a failed run, and the
+stream's mean (`rollout.mean_score`) leaves it out.

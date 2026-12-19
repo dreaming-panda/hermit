@@ -66,8 +66,8 @@ hermit eval --config examples/terminal_bench_2_0/baseline/codex.yaml --adapter n
 
 178 trials (89 tasks x rollouts #3 and #4). pass@1 is the `pass_at_1` of `python -m hermit.harbor.report` on the eval's
 folder (`examples/terminal_bench_2_0/baseline/runs/codex-baseline/eval/none/`), over the trials that are the agent's
-result; the summary's `mean_score` counts an infra trial as 0. The seed adapter alone (AHE's NexAU0 row) is
-`--adapter root` with the method's config, after its `hermit train` (below).
+result; the summary's `mean_score` leaves an infra trial out (`mean_all` counts it 0). The seed adapter alone (AHE's
+NexAU0 row) is `--adapter root` with the method's config, after its `hermit train` (below).
 
 ## AHE Adapter
 
@@ -97,9 +97,10 @@ adapter (the baseline), the seed (`root`), the final adapter, each on rollouts #
 the best iteration's pass@1 on its training rollouts (`runs/codex-ahe/workspace/state/best_ever.json`); the last is
 selected on the rollouts it reports, so it overstates what the adapter does on fresh ones. The two kinds count two
 trials differently. One that is not the agent's result (infra: its environment could not be given or failed): the iteration's
-pass@1 counts it as a failure, as the paper does, and so does `hermit eval`'s `mean_score`, while
-`python -m hermit.harbor.report` leaves it out of its pass@1 and counts it (`infra`): report that pass@1 for each eval,
-and give that count beside each number. And one whose agent ran out of its hour or ended in an error while the tests
+pass@1 counts it as a failure, as the paper does, and so does `hermit eval`'s `mean_all`, while its `mean_score`
+and `python -m hermit.harbor.report` leave it out and count it (`unscored`, `infra`): report that pass@1 for each eval,
+paired across arms on the tasks scored in each (`python -m hermit.harbor.report --paired`), and give that count
+beside each number. And one whose agent ran out of its hour or ended in an error while the tests
 passed: the iteration's pass@1 counts it as a failure, as the paper's counts a timed-out trial (§4.1), and `hermit eval`
 scores it by the tests' reward, as Harbor does; count those in the eval's `results.jsonl` (an `outcome.status` of
 `timeout` or `agent_error` with a `judge.score` of 1) and give that count too.

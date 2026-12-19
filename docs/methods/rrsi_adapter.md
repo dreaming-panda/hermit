@@ -198,3 +198,9 @@ the column's highest cell, is not paired with it); as for the column's other met
 almost all of the gain is the answer's form, a lever OfficeQA's domain texts name (the README says how). The runs before
 this Evolver's port onto the agent layers scored 0.602 (paired, the runs on the port − those: +1.5 [−1.9, +4.8]); the
 example's README has both and what the port changed.
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+counts as 0 in RRSI's domain score (`domain.py`) and is shown to the proposer with its score and status, as a failed
+run.

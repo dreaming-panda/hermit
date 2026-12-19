@@ -175,3 +175,10 @@ only through what the host's hooks allow (add context, deny a tool call, block a
 Agent is not ported. Claude Code as the acting agent is checked hook by hook, not run on a benchmark here. The paper
 evolves and reports on the same benchmark; on OfficeQA the adapter is trained on the training split and reported on
 the held-out test split.
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+is an `exception` in AHE's classification (its status is not `ok`), neither a pass nor a fail; the iteration's pass@1
+counts it as a failure, as the paper's does, so give `hermit eval`'s `mean_all` and the unscored count beside AHE's own
+figures.

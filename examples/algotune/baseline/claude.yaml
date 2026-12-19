@@ -9,8 +9,8 @@
 #       data.test=../utils/splits/all.txt trainer.run_name=claude-baseline-all
 #
 # AlgoTune's score is the harmonic mean of the speedups, 1 / (1 - m) for the mean m of the scores of the trials that are
-# the agent's result, which `python examples/algotune/utils/judge.py <eval dir>` prints (the summary's mean_score counts
-# an infra trial as 0, as no speedup).
+# the agent's result, which `python examples/algotune/utils/judge.py <eval dir>` prints (the summary's mean_score leaves
+# an infra trial out; its mean_all counts it 0, as no speedup).
 data:
   tasks: ../utils/tasks.jsonl
   train: ../utils/splits/smoke.txt     # placeholder, as template and evolver are: hermit eval reads it, trains nothing

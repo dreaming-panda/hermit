@@ -8,7 +8,7 @@
 #
 # pass@1 over the 178 trials is the pass_at_1 of `python -m hermit.harbor.report` on the eval's folder
 # (runs/claude-baseline/eval/none/ beside this file), over the trials that are the agent's result; the summary's
-# mean_score counts an infra trial as 0.
+# mean_score leaves an infra trial out (mean_all counts it 0).
 data:
   tasks: ../utils/tasks.jsonl
   train: ../utils/splits/smoke.txt     # placeholder, as template and evolver are: hermit eval reads it, trains nothing

@@ -36,7 +36,7 @@ harmonic mean H of the speedups, and the mean m of these scores is 1 - 1/H, so e
 Trainer's, SkillOpt's gate, `hermit eval`'s `mean_score`) moves with AlgoTune's score, and one large speedup cannot hide
 slow tasks. `python examples/algotune/utils/judge.py <eval dir>` prints H from an eval's `results.jsonl`, over the
 trials that are the agent's result, with the infra ones counted apart as `python -m hermit.harbor.report` counts them
-(`hermit eval`'s `mean_score` counts them as 0, as no speedup); each trial's speedup is its judge record's
+(`hermit eval`'s `mean_score` leaves them out too, and its `mean_all` counts them 0, as no speedup); each trial's speedup is its judge record's
 `extra.speedup`. Harbor's oracle agent runs the reference solver: speedup 1x, score 0. It checks the task set and the
 timing verifier, not a ceiling.
 

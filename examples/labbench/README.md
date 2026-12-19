@@ -79,7 +79,7 @@ hermit eval --config examples/labbench/baseline/codex.yaml --adapter none \
 127 trials (the test questions), or 181 (the whole benchmark): `data.test` is relative to the config's folder, and the
 run name keeps the two evals apart. The accuracy is the `pass_at_1` of `python -m hermit.harbor.report` on the eval's
 folder (`examples/labbench/baseline/runs/codex-baseline/eval/none/`), over the trials that are the agent's result; the
-summary's `mean_score` counts an infra trial as 0.
+summary's `mean_score` leaves an infra trial out (`mean_all` counts it 0).
 
 ## SkillOpt
 

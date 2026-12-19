@@ -80,7 +80,7 @@ hermit eval --config examples/terminal_bench_2_1/baseline/codex.yaml --adapter n
 178 trials (89 tasks x rollouts #3 and #4). pass@1 is, as for
 [Terminal-Bench 2.0](../terminal_bench_2_0/README.md#baseline), the `pass_at_1` of `python -m hermit.harbor.report` on
 the eval's folder (`examples/terminal_bench_2_1/baseline/runs/codex-baseline/eval/none/`), over the trials that are the
-agent's result; the summary's `mean_score` counts an infra trial as 0.
+agent's result; the summary's `mean_score` leaves an infra trial out (`mean_all` counts it 0).
 
 ## AHE Adapter
 

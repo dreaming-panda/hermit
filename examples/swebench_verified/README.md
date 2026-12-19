@@ -35,7 +35,7 @@ hermit eval --config examples/swebench_verified/baseline/codex.yaml --adapter no
 
 500 trials, once each. The resolve rate is the `pass_at_1` of `python -m hermit.harbor.report` on the eval's folder
 (`examples/swebench_verified/baseline/runs/codex-baseline/eval/none/`), over the trials that are the agent's result; the
-summary's `mean_score` counts an infra trial as 0.
+summary's `mean_score` leaves an infra trial out (`mean_all` counts it 0).
 
 ## Transfer: AHE's adapter from Terminal-Bench 2.0
 

@@ -193,3 +193,8 @@ verdicts travel in `JudgeResult.extra` and the method's `contract.py` computes t
 [`examples/agentdyn/evosafe/`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/agentdyn/evosafe) runs the
 setup on AgentDyn with a Nemotron 3.5 Lightning victim and Codex or Claude roles.
 See the [results summary](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/agentdyn/evosafe/README.md#results).
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+is a failed run here: EvoSafe's defense metrics never count it as a success and do not use the judge's scalar score.

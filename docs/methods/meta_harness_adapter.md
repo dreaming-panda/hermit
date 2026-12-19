@@ -134,3 +134,8 @@ is compared with.
 `examples/officeqa/meta_harness_adapter/` runs it on OfficeQA's Flash row: the 50 training questions as the search
 set, six rounds of two candidates, GLM 5.3 Flash acting and proposing through Codex; see its README and the [OfficeQA
 recipe](../recipes/officeqa.md).
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+counts as 0 here, in a candidate's evaluation scores and so in the mean the proposer reads and the final selection uses.

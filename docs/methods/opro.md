@@ -95,3 +95,10 @@ The scorer is an acting agent, not a one-shot model call: an instruction is scor
 training task, so one OPRO step costs `n_candidates × |train|` agent sessions (and the Trainer's pass of the current
 best, `|train|` more) and a single noisy pass per instruction decides its place in the history. The exemplars' answers come from the step's rollouts and the judge's
 feedback, since the task has no gold field. Selection on validation is a reproduction decision; OPRO itself has none.
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+counts as 0 here: in the step's rollout mean, in each candidate's training mean (its `run_agent` scores) and in the
+validation means that pick the final instruction. A candidate whose run met more of them ranks lower for it; compare
+arms paired (`python -m hermit.harbor.report --paired`).

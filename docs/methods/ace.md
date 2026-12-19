@@ -111,3 +111,10 @@ the one left open.
 The playbook token budget is shown to the Curator but not enforced, as upstream; the template caps `ADAPTER.md` at
 400,000 bytes, and a step that would pass it is rolled back, so learning stops there while the run goes on. The
 Curator only adds: without de-duplication the playbook grows monotonically, as in the authors' code.
+
+## Unscored runs
+
+A run that is not the agent's result (its environment failed: a record with `unscored`, `hermit.common.unscored_cause`)
+is not a correct answer here: its judge status is not `ok`, so ACE reflects on it as on a wrong one, and a validation
+pass scores it 0. Give `mean_all` and the unscored counts beside ACE's numbers, or run with
+`environment.harbor.infra_retries` high enough that few remain.
