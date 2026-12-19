@@ -14,7 +14,10 @@ once it failed deterministically; hermit.task.verify.unscored_cause) is no score
 step's rollouts are its scored runs (none: no reflection, `skip_unscored`), a skill's validation score is over its
 scored validation tasks (none: no score, never cached; a candidate without one is rejected, `reject_unscored`, and a
 baseline without one leaves the step's update undone, `skip_unscored_baseline`, to be scored again next step), and the
-slow update's comparison pairs are the tasks scored for both skills.
+slow update's comparison pairs are the tasks scored for both skills. Skills are compared paired: the gate (and
+finalize's promotion of the final skill) scores the candidate, the current and the best skill on the validation tasks
+scored for all of them (none: the candidate is rejected, `reject_unpaired`); the scores kept and reported are each
+skill's own mean over its scored tasks.
 Training State (state/skillopt.json): current and best skill with their scores, the validation cache, the epoch's
 step buffer, the skill at the end of each epoch, the meta skill of each epoch, one record per step.
 """
@@ -257,7 +260,7 @@ class SkillOptEvolver(Evolver):
 
     def step(self, ctx: StepContext) -> StepResult:
         from skillopt.engine.trainer import _extract_failure_patterns, _format_step_buffer, _normalise_patches
-        from skillopt.evaluation.gate import GateResult, evaluate_gate
+        from skillopt.evaluation.gate import GateResult
         from skillopt.gradient.aggregate import merge_patches
         from skillopt.gradient.reflect import run_minibatch_reflect
         from skillopt.optimizer.clip import rank_and_select
@@ -366,21 +369,21 @@ class SkillOptEvolver(Evolver):
                     if scored is None:               # no validation task was scored: the candidate is not taken
                         rec["action"] = "reject_unscored"
                     elif p.get("use_gate", True):
-                        gate = evaluate_gate(candidate_skill=candidate, cand_hard=hard, current_skill=skill,
-                                             current_score=st["current_score"], best_skill=st["best_skill"],
-                                             best_score=st["best_score"], best_step=st["best_step"], global_step=n,
-                                             cand_soft=soft, metric=p.get("gate_metric", "hard"),
-                                             mixed_weight=float(p.get("gate_mixed_weight", 0.5)))
+                        gate, rec["paired_tasks"] = self._gate(st, p, candidate, skill, n)
+                        if gate is None:            # no validation task scored for the candidate and the others
+                            rec["action"], scored = "reject_unpaired", None
                     else:                           # validation still runs; the candidate is kept regardless
-                        better = cand_score > st["best_score"]
+                        mine, theirs, rec["paired_tasks"] = self._versus(st, p, candidate, st["best_skill"])
+                        better = mine is not None and mine > theirs
                         gate = GateResult("force_accept", candidate, cand_score,
                                           candidate if better else st["best_skill"],
                                           cand_score if better else st["best_score"], n if better else st["best_step"])
                     if scored is not None:
                         rec["action"] = gate.action
                         skill = gate.current_skill
-                        st.update(current_score=gate.current_score, best_skill=gate.best_skill,
-                                  best_score=gate.best_score, best_step=gate.best_step)
+                        st.update(current_score=self._full(st, p, gate.current_skill, gate.current_score),
+                                  best_skill=gate.best_skill, best_step=gate.best_step,
+                                  best_score=self._full(st, p, gate.best_skill, gate.best_score))
                 entry = {"step": n, "action": rec["action"], "n_total": len(results),
                          "n_fail": sum(1 for r in results if not r["hard"]),
                          "failure_patterns": _extract_failure_patterns(results, str(out))}
@@ -410,7 +413,6 @@ class SkillOptEvolver(Evolver):
 
     def _end_epoch(self, ctx, skill: str, st: dict, rec: dict) -> str:
         """SkillOpt's slow update and meta skill, from rollouts of the previous and this epoch's skill."""
-        from skillopt.evaluation.gate import evaluate_gate
         from skillopt.optimizer.meta_skill import run_meta_skill
         from skillopt.optimizer.slow_update import (extract_slow_update_field, inject_empty_slow_update_field,
                                                     replace_slow_update_field, run_slow_update)
@@ -440,20 +442,23 @@ class SkillOptEvolver(Evolver):
                         rec["slow_update"] = "reject_unscored"
                     else:
                         hard, soft = scored
-                        gate = evaluate_gate(candidate_skill=candidate, cand_hard=hard, current_skill=skill,
-                                             current_score=st["current_score"], best_skill=st["best_skill"],
-                                             best_score=st["best_score"], best_step=st["best_step"],
-                                             global_step=ctx.progress.step, cand_soft=soft,
-                                             metric=p.get("gate_metric", "hard"),
-                                             mixed_weight=float(p.get("gate_mixed_weight", 0.5)))
-                        skill = gate.current_skill
-                        st.update(current_score=gate.current_score, best_skill=gate.best_skill,
-                                  best_score=gate.best_score, best_step=gate.best_step)
-                        rec.update(slow_update=gate.action, slow_update_selection_hard=hard)
+                        gate, paired = self._gate(st, p, candidate, skill, ctx.progress.step)
+                        if gate is None:
+                            rec["slow_update"] = "reject_unpaired"
+                        else:
+                            skill = gate.current_skill
+                            st.update(current_score=self._full(st, p, gate.current_skill, gate.current_score),
+                                      best_skill=gate.best_skill, best_step=gate.best_step,
+                                      best_score=self._full(st, p, gate.best_skill, gate.best_score))
+                            rec.update(slow_update=gate.action, slow_update_selection_hard=hard,
+                                       slow_update_paired_tasks=paired)
                 elif slow and slow.get("slow_update_content"):
                     # SkillOpt's code default: force-accepted into the current skill only; the best skill stays.
+                    before = st["cache"].get(skill_hash(skill))
                     skill = replace_slow_update_field(skill, slow["slow_update_content"])
-                    if st["current_score"] is not None:
+                    if isinstance(before, dict):             # its scores taken as the skill's own (SkillOpt's)
+                        st["cache"][skill_hash(skill)] = json.loads(json.dumps(before))
+                    elif st["current_score"] is not None:
                         st["cache"][skill_hash(skill)] = [st["current_score"], 0.0]
                     rec["slow_update"] = "force_accept"
                 else:
@@ -521,10 +526,13 @@ class SkillOptEvolver(Evolver):
                 if scored is None:
                     note += "; the final skill was not scored on validation (its environments failed)"
                     scored = (float("-inf"), float("-inf"))
-                score = self._gate_score(*scored, st["current_skill"], ctx.params) \
-                    if scored[0] != float("-inf") else float("-inf")
-                if score > st["best_score"]:
-                    best, note = st["current_skill"], f"final skill, promoted (validation {score:.3f} > {st['best_score']:.3f})"
+                mine, theirs, paired = self._versus(st, ctx.params, st["current_skill"], best) \
+                    if scored[0] != float("-inf") else (None, None, 0)
+                if mine is not None and mine > theirs:       # on the tasks scored for both (paired)
+                    score = self._gate_score(*scored, st["current_skill"], ctx.params)
+                    on = f"on the {paired} task(s) scored for both" if paired else "on each one's own tasks"
+                    best = st["current_skill"]
+                    note = f"final skill, promoted (validation {mine:.3f} > {theirs:.3f} {on})"
                     st.update(best_skill=best, best_score=score, best_step="final")
                 self._save(ctx, st)
         (ctx.workspace.adapter / name).write_text(best)
@@ -545,9 +553,79 @@ class SkillOptEvolver(Evolver):
                     if unscored_cause(r) is None]          # an unscored run is no score of the skill's
             if not rows:
                 return None
-            st["cache"][key] = list(compute_score([rollout_result(r, {}, float(p.get("success_score", 1.0)))
-                                                   for r in rows]))
-        return tuple(st["cache"][key])
+            results = [rollout_result(r, {}, float(p.get("success_score", 1.0))) for r in rows]
+            hard, soft = compute_score(results)
+            st["cache"][key] = {"hard": hard, "soft": soft,       # and each scored task's, for paired comparisons
+                                "tasks": {r["id"]: [float(r["hard"]), float(r["soft"])] for r in results}}
+        entry = st["cache"][key]
+        return (entry["hard"], entry["soft"]) if isinstance(entry, dict) else tuple(entry)
+
+    @staticmethod
+    def _tasks(st: dict, skill: str) -> dict | None:
+        """A validated skill's per-task (hard, soft), None when its cache keeps only the means (an older state)."""
+        from skillopt.utils import skill_hash
+        entry = st["cache"].get(skill_hash(skill)) if skill is not None else None
+        return entry.get("tasks") if isinstance(entry, dict) else None
+
+    def _on_common(self, st: dict, p: dict, skills: list) -> tuple[list, int] | None:
+        """Each skill's gate score on the validation tasks scored for all of them (paired), and how many those are;
+        None when one of them has no per-task scores (each one's own mean is used, as before)."""
+        tables = [self._tasks(st, skill) for skill in skills]
+        if any(t is None for t in tables):
+            return None
+        common = sorted(set.intersection(*(set(t) for t in tables)))
+        if not common:
+            return [], 0
+        out = []
+        for skill, table in zip(skills, tables):
+            hard = sum(table[t][0] for t in common) / len(common)
+            soft = sum(table[t][1] for t in common) / len(common)
+            out.append((hard, soft, self._gate_score(hard, soft, skill, p)))
+        return out, len(common)
+
+    def _versus(self, st: dict, p: dict, mine: str, theirs: str) -> tuple:
+        """(my gate score, theirs, the tasks paired) on the tasks scored for both; (None, None, 0) when none is."""
+        paired = self._on_common(st, p, [mine, theirs])
+        if paired is None:
+            return self._full(st, p, mine), self._full(st, p, theirs), None
+        rows, n = paired
+        return (rows[0][2], rows[1][2], n) if n else (None, None, 0)
+
+    def _full(self, st: dict, p: dict, skill: str, default=None):
+        """A skill's gate score over all its scored validation tasks (its cached means), else `default`."""
+        from skillopt.utils import skill_hash
+        entry = st["cache"].get(skill_hash(skill)) if skill is not None else None
+        if isinstance(entry, dict):
+            return self._gate_score(entry["hard"], entry["soft"], skill, p)
+        if isinstance(entry, list):
+            return self._gate_score(entry[0], entry[1], skill, p)
+        return default
+
+    def _gate(self, st: dict, p: dict, candidate: str, skill: str, step: int):
+        """SkillOpt's validation gate, paired: the candidate, the current and the best skill compared on the validation
+        tasks scored for all three (an unscored task, its environment's failure, is no score of any); (the gate's
+        result, the tasks paired), or (None, 0) when no task is scored for all three."""
+        from skillopt.evaluation.gate import evaluate_gate
+        paired = self._on_common(st, p, [candidate, skill, st["best_skill"]])
+        if paired is None:                           # an older state's means: each one's own, as before
+            hard, soft = self._validate_cached(st, candidate)
+            current, best, n = st["current_score"], st["best_score"], None
+        else:
+            rows, n = paired
+            if not n:
+                return None, 0
+            (hard, soft, _), (_, _, current), (_, _, best) = rows
+        gate = evaluate_gate(candidate_skill=candidate, cand_hard=hard, current_skill=skill, current_score=current,
+                             best_skill=st["best_skill"], best_score=best, best_step=st["best_step"],
+                             global_step=step, cand_soft=soft, metric=p.get("gate_metric", "hard"),
+                             mixed_weight=float(p.get("gate_mixed_weight", 0.5)))
+        return gate, n
+
+    @staticmethod
+    def _validate_cached(st: dict, skill: str) -> tuple[float, float]:
+        from skillopt.utils import skill_hash
+        entry = st["cache"][skill_hash(skill)]
+        return (entry["hard"], entry["soft"]) if isinstance(entry, dict) else tuple(entry)
 
     @staticmethod
     def _gate_score(hard: float, soft: float, skill: str, p: dict) -> float:

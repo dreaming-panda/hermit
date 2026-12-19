@@ -17,8 +17,9 @@ A run that is not the agent's result (a task in its own environment whose enviro
 once it failed deterministically; hermit.task.verify.unscored_cause) is no score: the minibatch is its scored tasks
 (none scored: the step is skipped), the child is compared with the parent on the tasks both have a score for (none:
 rejected), a candidate's validation scores are its scored tasks only, its mean theirs (none: no mean, below every
-candidate that has one), and the Pareto front is over the validation tasks some candidate has a score for (none: the
-best mean, else the parent).
+candidate that has one), and candidates are ranked paired: their means (the next parent's choice, finalize's best)
+and the Pareto front are over the validation tasks scored for every candidate that has a score (none common: each
+one's own scored tasks; none scored at all: the best mean, else the parent).
 """
 from __future__ import annotations
 
@@ -210,9 +211,10 @@ class GEPAEvolver(Evolver):
             return StepResult("failed", "stopped by the Trainer")
         # The next parent, handed back for the next step's rollouts.
         rng = random.Random(int(p.get("seed", 0)) * 100003 + n)
-        means = [_rank(_mean(c["val"])) for c in pool]
+        common = _common(pool)                           # the validation tasks scored for every candidate: paired
+        means = [_rank(_mean(_on(c["val"], common))) for c in pool]
         front = {}
-        for tid in val_ids:                              # a task no candidate has a score for is on no front
+        for tid in (common or val_ids):                  # a task no candidate has a score for is on no front
             had = [c["val"][tid] for c in pool if tid in c["val"]]
             if had:
                 front[tid] = {i for i, c in enumerate(pool) if c["val"].get(tid) == max(had)}
@@ -235,11 +237,13 @@ class GEPAEvolver(Evolver):
         pool = json.loads(state_file.read_text())["pool"] if state_file.exists() else []
         if not pool:
             return FinalResult(adapter=ctx.workspace.adapter, summary="no GEPA iteration ran; current adapter")
-        best = max(range(len(pool)), key=lambda i: (_rank(_mean(pool[i]["val"])), -i))
+        common = _common(pool)                           # paired: the tasks scored for every candidate
+        best = max(range(len(pool)), key=lambda i: (_rank(_mean(_on(pool[i]["val"], common))), -i))
         self._write(ctx.workspace.adapter, ctx.workspace.adapter, pool[best]["files"])
+        on = f" on the {len(common)} task(s) scored for every candidate" if common else ""
         return FinalResult(adapter=ctx.workspace.adapter, summary=f"candidate {best} of {len(pool)}, the best "
-                           f"validation mean ({_shown(_mean(pool[best]['val']))}; seed "
-                           f"{_shown(_mean(pool[0]['val']))})")
+                           f"validation mean{on} ({_shown(_mean(_on(pool[best]['val'], common)))}; seed "
+                           f"{_shown(_mean(_on(pool[0]['val'], common)))})")
 
     @staticmethod
     def _scores(ctx, task_ids: list, adapter: Path | None = None) -> dict:
@@ -265,6 +269,17 @@ class GEPAEvolver(Evolver):
 def _mean(scores: dict) -> float | None:
     """The mean of a candidate's scored tasks; None when it has none."""
     return sum(scores.values()) / len(scores) if scores else None
+
+
+def _common(pool: list) -> set:
+    """The validation tasks scored for every candidate of the pool that has a score (empty: none is common)."""
+    sets = [set(c["val"]) for c in pool if c["val"]]
+    return set.intersection(*sets) if sets else set()
+
+
+def _on(scores: dict, tasks: set) -> dict:
+    """A candidate's scores on `tasks` (all of its own when `tasks` is empty: no task is common)."""
+    return {t: v for t, v in scores.items() if t in tasks} if tasks else scores
 
 
 def _rank(mean: float | None) -> float:

@@ -409,3 +409,36 @@ def test_eval_leaves_unscored_runs_out_of_its_mean_and_counts_them(tmp_path, mon
     summary = evaluate(config, "none", log=lambda *_: None)
     assert summary["mean_score"] is None and summary["solved_once"] is None and summary["unscored"] == 4
     assert report(tmp_path / "runs" / "gepa-toy" / "eval" / "none")["finished"]
+
+
+def test_skillopt_gates_and_promotes_on_the_tasks_scored_for_every_skill_compared():
+    """Paired: a candidate scored 1 on the one task it was scored on, against a current skill scored 1 there and 0 on
+    a task the candidate's environment failed on, is no better (1 vs 1), though its own mean (1.0) beats the current's
+    (0.5); with no task scored for all, it is rejected."""
+    pytest.importorskip("skillopt")
+    from skillopt.utils import skill_hash
+    from hermit.agent.evolver.methods.skillopt.evolver import SkillOptEvolver
+    cand, cur = "candidate skill", "current skill"
+    st = {"cache": {skill_hash(cand): {"hard": 1.0, "soft": 1.0, "tasks": {"a": [1.0, 1.0]}},
+                    skill_hash(cur): {"hard": 0.5, "soft": 0.5, "tasks": {"a": [1.0, 1.0], "b": [0.0, 0.0]}}},
+          "current_score": 0.5, "best_skill": cur, "best_score": 0.5, "best_step": 0}
+    evolver = SkillOptEvolver.__new__(SkillOptEvolver)
+    gate, paired = evolver._gate(st, {}, cand, cur, 3)
+    assert paired == 1 and gate.action == "reject"
+    st["cache"][skill_hash(cand)]["tasks"] = {"c": [1.0, 1.0]}
+    assert evolver._gate(st, {}, cand, cur, 3) == (None, 0)
+    st["cache"][skill_hash(cand)]["tasks"] = {"a": [1.0, 1.0], "b": [1.0, 1.0]}
+    gate, paired = evolver._gate(st, {}, cand, cur, 3)
+    assert paired == 2 and gate.action == "accept_new_best"
+    assert evolver._versus(st, {}, cand, cur) == (1.0, 0.5, 2)
+
+
+def test_gepa_ranks_candidates_on_the_tasks_scored_for_every_one():
+    """A candidate whose environment failed on a task its rival lost is not ranked above it for that alone."""
+    pytest.importorskip("gepa")
+    from hermit.agent.evolver.methods.gepa.evolver import _common, _mean, _on
+    pool = [{"val": {"a": 1.0, "b": 0.0}}, {"val": {"a": 1.0}}, {"val": {}}]
+    common = _common(pool)
+    assert common == {"a"} and _mean(_on(pool[0]["val"], common)) == _mean(_on(pool[1]["val"], common)) == 1.0
+    assert _mean(pool[1]["val"]) > _mean(pool[0]["val"])        # unpaired, the failed task would have ranked it first
+    assert _common([{"val": {}}]) == set() and _on({"a": 1.0}, set()) == {"a": 1.0}
