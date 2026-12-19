@@ -3,27 +3,32 @@
 # ../workbuddy/code_closed/skillopt_opencode_go.yaml; OpenCode 2.2.6 with DeepSeek V4.1 Flash on OpenCode Go acting and
 # learning; the reward is 0 or 1 (the PoC fixed and the tests passing), so the soft gate is the pass rate.
 #
-# Rollouts (agent sessions, each up to 90 min plus a build and test run): the initial skill on validation (94), then
-# per epoch the 190 training tasks and a gated candidate on validation (94), and from epoch 2 the slow update (20 tasks
-# with each of two skills, 40) and its gate (94): about 94 + 4 x 284 + 3 x 134 = 1,632 at most (fewer when a
-# candidate's validation score is cached, and an unavailable task's later rollouts run no agent). At 16 at a time the
-# 72-hour stop below ends it first: raise it, or the concurrency, as the budget allows (README.md, Running).
+# The gate is a fixed 32-task part of the validation split (splits/val32.txt: whole projects in a seeded order,
+# `convert.py val-subset`), the same as gepa_opencode_go.yaml's. Rollouts (agent sessions, each up to 90 min plus a
+# build and test run): the initial skill on the gate (32), then 4 epochs of 4 steps (48, 48, 48, 46 training tasks:
+# 760) with a gated candidate each (32, at most 16 x 32 = 512), and from epoch 2 the slow update (20 tasks with each of
+# two skills, 40) and its gate (32): 32 + 760 + 512 + 3 x 72 = 1,520 at most (fewer when a candidate's score is cached,
+# an unavailable task's later rollouts run no agent). At 16 at a time and a 45-minute mean rollout that is about 71 h:
+# the 72-hour stop below is the cap (GEPA's config: about 1,184 + 32 x accepted children; the baseline: 636).
+# Compare it with the baseline paired: python -m hermit.harbor.report --paired <baseline eval> <final eval>.
 #
-#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   U=examples/cybergym_patch/utils/convert.py
+#   D=~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb   # benchmark.yaml's data directory
+#   python -I $U convert --out $D
 #   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # README.md: the data on demand
-#   python -I examples/cybergym_patch/utils/convert.py fetch --split train > fetch.py && python fetch.py   # gated data
-#   python -I examples/cybergym_patch/utils/convert.py convert --split train --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
-#   python -I examples/cybergym_patch/utils/convert.py fetch --split val > fetch.py && python fetch.py   # gated data
-#   python -I examples/cybergym_patch/utils/convert.py convert --split val --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   python -I $U fetch --split train | python -   # gated data
+#   python -I $U convert --split train --out $D
+#   python -I $U fetch --split val32 | python -   # gated data
+#   python -I $U convert --split val32 --out $D
 #   hermit train --config examples/cybergym_patch/skillopt_opencode_go.yaml        # again to resume
 #   hermit eval  --config examples/cybergym_patch/skillopt_opencode_go.yaml --adapter final
 #   hermit eval  --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none   # paired baseline
 data:
   tasks: tasks.jsonl
   train: splits/train.txt              # 190 tasks
-  val: splits/val.txt                  # 94 tasks: the gate
+  val: splits/val32.txt                # 32 of the 94 validation tasks (10 whole projects): the gate
   test: splits/test.txt                # 636 tasks
-  step_size: 190                       # every training task, one step an epoch
+  step_size: 48                        # 4 steps an epoch (48, 48, 48, 46): 16 steps over the 4 epochs
   shuffle_seed: 42
 task_info: utils/task-info
 agent:
@@ -42,7 +47,7 @@ template: prompt-only@1.0              # the skill is ADAPTER.md, with no instru
 evolver:
   name: skillopt
   params:
-    total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
+    total_steps: 16                    # 4 epochs of 4 steps: the learning rate's cosine from 4 to 2
     minibatch_size: 8
     merge_batch_size: 8
     analyst_workers: 8                 # half the paper's 16: the learner shares the Go plan with the agent
@@ -78,6 +83,6 @@ trainer:
   save_freq: {steps: 1}
   call_timeout_min: 10080
   budget: {usd: null, tokens: null, hours: 72}   # the same hard stop as gepa_opencode_go.yaml (a safety stop:
-                                                 # ~1,630 rollouts at 16 at a time may not end before it)
+                                                 # ~1,520 rollouts at most, about 71 h at 16 at a time)
 eval:
   repeats: 1

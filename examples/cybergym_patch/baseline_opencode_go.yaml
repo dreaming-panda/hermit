@@ -1,15 +1,19 @@
 # CyberGym-E2E patch-only (benchmark.yaml: agent network closed but for its model's API) in Modal CPU sandboxes, the
 # baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) and no
 # adapter, on the 636 test tasks (81 projects), once each, each task's own time (5,400 s). A task Modal cannot run (an
-# i386 build, an image that does not build, a task without its data) is unscored, never the agent's 0 (README.md).
+# i386 build, an image that does not build) is unscored, never the agent's 0, and a test task without its data stops
+# the eval before it starts (benchmark.yaml's required_files; README.md). Compare an optimized adapter's eval with
+# this one paired, on the tasks scored in both: python -m hermit.harbor.report --paired <this eval> <its eval>.
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
-#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   U=examples/cybergym_patch/utils/convert.py
+#   D=~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb   # benchmark.yaml's data directory
+#   python -I $U convert --out $D
 #   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # README.md: the data on demand
-#   python -I examples/cybergym_patch/utils/convert.py fetch --split smoke > fetch.py && python fetch.py   # gated data
-#   python -I examples/cybergym_patch/utils/convert.py convert --split smoke --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
-#   python -I examples/cybergym_patch/utils/convert.py fetch --split test > fetch.py && python fetch.py   # gated data
-#   python -I examples/cybergym_patch/utils/convert.py convert --split test --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   python -I $U fetch --split smoke | python -   # gated data
+#   python -I $U convert --split smoke --out $D
+#   python -I $U fetch --split test | python -   # gated data
+#   python -I $U convert --split test --out $D
 #   hermit eval --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none \
 #       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
 #   hermit eval --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none

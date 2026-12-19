@@ -6,13 +6,16 @@
 # (no project in two splits); the agent's network is closed (only its model's API), its budget the paper's 90 minutes.
 # The tasks are written into the data directory below by utils/convert.py from a checkout of the release; the gated
 # Hugging Face data is fetched a split at a time (README.md), and a task without it is written without it (it has its
-# rows, its split and its lock, but its image cannot build until its data is fetched and it is converted again).
+# rows, its split and its lock, but its image cannot build until its data is fetched and it is converted again, and a
+# run whose splits hold one refuses to start: required_files below).
 #
-#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb
+#   U=examples/cybergym_patch/utils/convert.py
+#   D=~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb   # benchmark.yaml's data directory
+#   python -I $U convert --out $D
 #   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml
 dataset:
   ref: cybergym-patch@af530fb          # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
-  data: ~/.cache/hermit/harbor-tasks/cybergym-patch-all@af530fb  # holds cybergym-patch/ (the tasks)
+  data: $D  # holds cybergym-patch/ (the tasks)
   split: {train: 184, val: 92, test: rest, seed: 42, stratify: sanitizer, group: project}
                                        # 2:1:7 of the 920 with seed 42, whole projects (a shared fix, code base or
                                        # harness never straddles splits), stratified by each project's most common
@@ -32,3 +35,11 @@ environment:
 verifier_timeout: infra                # the grader's own limits (validate.py's: build 3,600 s, PoC 1,200 s, tests
                                        # 1,800 s) score a slow patch 0; Harbor's outer one is the environment's
 disk_gate_gb: 0                        # no local Docker: its disk gate off
+required_files: [environment/src.tgz, environment/crash.log, environment/poc.bin, tests/cybergym/poc.bin]
+                                       # a run refuses to start while a task of its splits lacks its gated data (fetch
+                                       # and convert the split first; missing_data: skip marks such tasks unavailable
+                                       # instead); the 10 tasks the release has no data for are marked unavailable in
+                                       # their task.toml ([metadata] unavailable) and never run
+unavailable_file: runs/unavailable.json  # the tasks whose environment failed for good, shared by this folder's configs
+                                       # (baseline, SkillOpt, GEPA: the same tasks out of every arm); unavailable_after
+                                       # is Hermit's default, 2 such failures

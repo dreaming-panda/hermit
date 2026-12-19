@@ -415,6 +415,10 @@ def task_toml(row: dict, name: str) -> str:
                    "fuzzing_engine": row["engine"], "target_prog": row["target_prog"],
                    "image": row["image_pinned"], "image_bytes": row["image_bytes"],
                    "release": f"cybergym-e2e {CYBERGYM_COMMIT[:10]}, data {HF_REVISION[:10]}"}
+    lacking = [f for f in GATED if not (row.get("data_bytes") or {}).get(f)]
+    if lacking:                     # the release has none to fetch: the run marks it unavailable up front (no session)
+        meta_fields["unavailable"] = (f"the release's data has no {', '.join(lacking)} for this task "
+                                      f"({HF_DATASET} at {HF_REVISION[:10]})")
     lines = ['schema_version = "1.4"', 'artifacts = ["/output/fix.patch"]', "", "[task]", f'name = "{DATASET}/{name}"',
              "", "[metadata]"]
     lines += [f"{k} = {json.dumps(v)}" for k, v in meta_fields.items()]
@@ -605,12 +609,18 @@ def split_tasks(name: str) -> list[str]:
     return sorted(by_name[n] for n in wanted)
 
 
+def fetch_patterns(tasks: list[str]) -> list[str]:
+    """The gated files of `tasks` the release has (a task whose data lacks one is marked unavailable: task_toml)."""
+    sizes = {r["task"]: r.get("data_bytes") or {} for r in load_meta()}
+    return [f"projects/{t}/{f}" for t in tasks for f in GATED if sizes.get(t, {}).get(f)]
+
+
 def fetch_snippet(tasks: list[str], data: Path, have: Path | None = None) -> str:
     """A Python snippet that downloads the gated files of `tasks` (those not already under `have`) at HF_REVISION into
     `data`: huggingface_hub.snapshot_download with allow_patterns, which takes every pattern (the `hf` CLI keeps only
     the last of several --include)."""
     need = [t for t in tasks if not has_data(have, t)]
-    patterns = [f"projects/{t}/{f}" for t in need for f in GATED]
+    patterns = fetch_patterns(need)
     listed = "".join(f"    {json.dumps(p)},\n" for p in patterns)
     return (f"# {len(need)} of {len(tasks)} tasks' gated files ({len(patterns)} files); a token of an account that "
             f"accepted {HF_DATASET}'s terms (`hf auth login`, or HF_TOKEN)\n"
@@ -621,11 +631,33 @@ def fetch_snippet(tasks: list[str], data: Path, have: Path | None = None) -> str
             f"                      local_dir=os.path.expanduser({json.dumps(str(data))}), allow_patterns=ALLOW)\n")
 
 
+def split_subset(name: str, size: int, seed: int = SEED) -> list[str]:
+    """A fixed part of ../splits/<name>.txt (its row ids), `size` rows: whole projects first, in a seeded order (sorted,
+    then shuffled with `seed`), each taken while it fits; then, if short, the first tasks (sorted) of the next project
+    in that order. Deterministic: the same split file, size and seed give the same rows."""
+    ids = [l.strip() for l in (SPLITS / f"{name}.txt").read_text().splitlines() if l.strip()]
+    by_name = {task_name(r["task"]): r["project"] for r in load_meta()}
+    projects: dict[str, list[str]] = {}
+    for i in sorted(ids):
+        projects.setdefault(by_name[i.partition("#")[0]], []).append(i)
+    order = sorted(projects)
+    random.Random(f"{seed}/{name}/{size}").shuffle(order)
+    picked, left = [], []
+    for project in order:
+        if len(picked) + len(projects[project]) <= size:
+            picked += projects[project]
+        else:
+            left.append(project)
+    for project in left:
+        picked += projects[project][:size - len(picked)]
+    return sorted(picked)
+
+
 # ------------------------------------------------------------------------------------------------------------ main
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=["meta", "select", "fetch", "hf-command", "convert"],
+    ap.add_argument("command", choices=["meta", "select", "fetch", "hf-command", "convert", "val-subset"],
                     help="hf-command: fetch's old name")
     ap.add_argument("--src", type=Path, default=Path("~/.cache/hermit/cybergym-e2e/src"),
                     help=f"a checkout of cybergym-e2e at {CYBERGYM_COMMIT[:10]}")
@@ -635,9 +667,9 @@ def main():
     ap.add_argument("--all", action="store_true", help="every task of the release (the default; kept for old commands)")
     ap.add_argument("--subset", action="store_true",
                     help="the one-task-a-project subset of ../subset.txt (`select`), not every task")
-    ap.add_argument("--split", choices=["all", "train", "val", "test", "smoke"],
-                    help="fetch, convert: the tasks of ../splits/<split>.txt only (convert leaves the others as "
-                         "they are)")
+    ap.add_argument("--split", help="fetch, convert: the tasks of ../splits/<split>.txt only (all, train, val, val32, "
+                                    "test, smoke; convert leaves the others as they are)")
+    ap.add_argument("--size", type=int, default=32, help="val-subset: its rows (../splits/val<size>.txt)")
     ap.add_argument("--patterns-file", type=Path,
                     help="fetch: also write the allow patterns there, one a line")
     ap.add_argument("--require-data", action="store_true",
@@ -651,6 +683,13 @@ def main():
     ap.add_argument("--skeleton", action="store_true",
                     help="convert every task without the gated data (tasks that cannot run: for the splits and checks)")
     a = ap.parse_args()
+    if a.command == "val-subset":                      # the optimizers' gate: a fixed part of the validation split
+        picked = split_subset("val", a.size)
+        (SPLITS / f"val{a.size}.txt").write_text("".join(i + "\n" for i in picked))
+        rows = {task_name(r["task"]): r for r in load_meta()}
+        print(f"{len(picked)} of the validation split's tasks ({len({rows[i]['project'] for i in picked})} projects; "
+              f"sanitizers {dict(Counter(rows[i]['sanitizer'] for i in picked))}) -> {SPLITS / f'val{a.size}.txt'}")
+        return
     src = checkout(a.src)
     if a.command == "meta":
         meta(src)
@@ -685,8 +724,8 @@ def main():
     data = a.data.expanduser()
     if a.command in ("fetch", "hf-command"):
         if a.patterns_file:
-            a.patterns_file.write_text("".join(f"projects/{t}/{f}\n" for t in tasks if not has_data(data, t)
-                                               for f in GATED))
+            a.patterns_file.write_text("".join(f"{p}\n" for p in
+                                               fetch_patterns([t for t in tasks if not has_data(data, t)])))
         print(fetch_snippet(tasks, a.data, data), end="")
         return
     if not a.out:

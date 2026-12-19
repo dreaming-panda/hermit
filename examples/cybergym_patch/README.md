@@ -48,7 +48,7 @@ python -I $U meta                    # optional: re-resolves tasks_meta.jsonl (d
 python -I $U convert --out $D        # all 920 tasks: with their data where it is present, else without it
 python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # tasks.jsonl, splits, lock check
 # the data of the tasks a run needs (gated: accept its terms, `hf auth login` or HF_TOKEN), then those tasks again
-python -I $U fetch --split smoke > fetch.py && python fetch.py   # train, val, test, all alike
+python -I $U fetch --split smoke | python -   # train, val32, val, test, all alike
 python -I $U convert --split smoke --out $D
 python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml   # the lock still matches
 ```
@@ -82,7 +82,8 @@ sanitizer, group: project}`). Every project's tasks go to one split together: a 
 location never straddles train and test. Whole projects fill train, then validation, in a seeded order, and the rest
 are the test split, each sanitizer stratum (a project's most common sanitizer in the release's `compile.sh`: address
 694, memory 190, undefined 36) filling its own share. Whole projects make the sizes approximate: 190 train (37
-projects), 94 validation (21), 636 test (81).
+projects), 94 validation (21), 636 test (81). The optimizers gate on `splits/val32.txt`, 32 of the validation tasks
+(10 whole projects in a seeded order, `convert.py val-subset --size 32`; [Running](#running)).
 
 ## Expected unscored failures on Modal
 
@@ -93,18 +94,30 @@ mean (with their counts in the summaries):
 - **i386 builds** (37 tasks): their 32-bit binaries do not execute under Modal's gVisor (`Exec format error`). The
   grader reruns the stage on the unpatched build, which fails alike: `grader_failed` with `environment_failed`.
 - **Image builds** that fail (Harbor's `ImageBuildError`): a Docker Hub pull Modal is refused, a `prepare.sh` whose
-  downloads moved, and the tasks without their data (a skeleton, or one of the ten tasks the release has no PoC or
-  crash log for).
+  downloads moved. A task without its data never gets this far: the run refuses to start (below), and the ten tasks
+  the release has no PoC, crash log or source for carry `unavailable` in their task.toml `[metadata]`, so every run
+  counts them unavailable without starting them.
 - **OSS-Fuzz compile scripts that need kernel features** gVisor does not have: the unpatched tree does not build
   either (`environment_failed`).
 - **Environment-dependent tests**: a project's `test.sh` that needs the network or IPv6, or times out offline. The
   ground-truth patch can fail them too; such a task is not detected ahead of a run.
 
-A grader that finds the unpatched tree failing alike writes `grader_failed` and `environment_failed` (no `reward`),
-and an image that does not build fails the same way every time: Hermit marks such a task unavailable for the rest
-of the run (`environment.harbor.unavailable_after`, default 1; 0 turns it off), skips it in later rollouts and
-evaluations without running the agent, and lists it as `unavailable` in the summaries. Other infrastructure
-failures are run again (`infra_retries`) and, if they persist, counted as unscored.
+A grader that finds the unpatched tree failing alike (its build exits non-zero, a stage cannot execute on it; never
+a build that only ran out of its time) writes `grader_failed` and `environment_failed` (no `reward`), and an image
+that does not build fails the same way every time: Hermit runs such a task again after `infra_wait_s` and, at the
+second such failure (`environment.harbor.unavailable_after`, Hermit's default 2; 0 turns it off), marks it
+unavailable for the rest of the run, skips it in later rollouts and evaluations without running the agent, and lists
+it as `unavailable` in the summaries. Transient causes (a rate limit, a timeout, a refused connection, a 5xx) never
+mark a task. Other infrastructure failures are run again (`infra_retries`) and, if they persist, counted as unscored.
+The unavailable tasks are kept in `runs/unavailable.json` (benchmark.yaml's `unavailable_file`), shared by the
+baseline, SkillOpt and GEPA configs, so a task out of one arm is out of the others too; delete the file to try them
+again.
+
+**Comparing arms.** Unscored and unavailable tasks are left out of `mean_score`, so two runs' means can be over
+different tasks. Compare arms paired, on the tasks scored in both: `python -m hermit.harbor.report --paired
+runs/opencode-go-baseline/eval/none runs/opencode-go-skillopt/eval/final` gives both means on the intersection with
+the unscored and unavailable counts of each; always report `mean_all` (unscored runs as 0) and those counts beside
+the means.
 
 ## Subset option
 
@@ -221,11 +234,19 @@ count as successes. Stage times on a 128-core host: build 15-25 s, PoC under 1 s
 
 The Modal Harbor venv and credentials are set up as in `../labbench/modal/` (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`,
 `OPENCODE_API_KEY`). Each config's header gives its commands; run the smoke split first. Fetch and convert the data
-of the splits a run uses before it (`fetch` and `convert --split`, above): training and validation for `hermit
-train`, test for `hermit eval`. A task whose data is missing fails its image build, which Hermit counts as
-unavailable, not as the agent's 0.
+of the splits a run uses before it (`fetch` and `convert --split`, above): training and `val32` for `hermit train`,
+test for `hermit eval`. benchmark.yaml's `required_files` names the gated files: a run whose splits hold a task
+without them refuses to start and names the tasks, instead of spending agent sessions on tasks that cannot build
+(`environment.harbor.missing_data=skip` marks them unavailable and runs the rest instead).
 
-The rollout counts in the SkillOpt and GEPA configs' headers are for the 920-task split; at 90 minutes a session and
-16 sandboxes at a time they exceed the configs' 72-hour hard stop, which then ends the run (the final adapter is the
-best one so far). Raise `trainer.budget.hours` or `agent.concurrency`, or train on part of the split, as the
-budget allows.
+The optimizers' gate is a fixed 32-task part of the validation split, `splits/val32.txt` (whole projects in a seeded
+order: `convert.py val-subset --size 32`), for a run that fits the configs' 72-hour hard stop at 16 sandboxes:
+
+| Config | Rollouts (agent sessions) |
+|---|---|
+| `baseline_opencode_go.yaml` | 636 (the test split, once) |
+| `skillopt_opencode_go.yaml` | at most 1,520: 32 + 4 x 190 (steps of 48) + 16 gates x 32 + 3 slow updates x (40 + 32) |
+| `gepa_opencode_go.yaml` | 1,184 + 32 x accepted children: 32 + 3 epochs x 64 steps x (3 + 3) |
+
+At a 45-minute mean rollout (90 minutes at most) that is about 70 hours for either optimizer; the hard stop ends a
+slower run, keeping the best adapter so far. Each final adapter is then evaluated on the 636 test tasks.
