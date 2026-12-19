@@ -1,0 +1,34 @@
+# SecRTL-Bench E0 (benchmark.yaml) in Modal CPU sandboxes, the baseline with OpenCode on an OpenCode Go subscription:
+# OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) and no adapter, on the 70 test tasks, once each, each task's
+# own time (1,800 s). The paper's DeepSeek-V4.1-Flash scores 41.14 (E0) as one model call per stage over all 413
+# instances; this agent works in a shell with the simulators, on 70 of 100 selected instances (README.md).
+#
+#   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
+#   python -m hermit.harbor.dataset prepare examples/secrtl/benchmark.yaml
+#   hermit eval --config examples/secrtl/baseline_opencode_go.yaml --adapter none \
+#       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
+#   hermit eval --config examples/secrtl/baseline_opencode_go.yaml --adapter none
+data:
+  tasks: tasks.jsonl
+  train: splits/smoke.txt              # placeholder: hermit eval trains nothing
+  test: splits/test.txt                # 70 tasks
+task_info: utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the tasks' own limits and network
+    jobs_dir: ~/.cache/hermit/harbor/jobs/secrtl-opencode-go
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: the benchmark's scorer, the reward
+  name: environment
+template: prompt-only@1.0              # placeholder
+evolver: {name: eval-only}             # placeholder: hermit train refuses this config
+trainer:
+  run_name: opencode-go-baseline
+  output_dir: runs
+eval:
+  repeats: 1

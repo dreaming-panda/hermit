@@ -1,0 +1,29 @@
+# SecRTL-Bench (arXiv 2611.35437, github.com/QianPeng369/SecRTL-Bench at e6d6ab1), 100 of its 413 vulnerability
+# instances in Modal CPU sandboxes: the environment.harbor settings this folder's configs share. Each task is the
+# benchmark's end-to-end protocol at level E0 (detect -> localize -> repair, no hints) on one IP-level RTL project: the
+# agent writes /workspace/answer.json (a vulnerable/not decision with five ranked CWE ids, the responsible lines) and
+# repairs the RTL in place, with Icarus Verilog 12, Verilator 5.044 and Yosys 0.60 in the image and no network but its
+# model's API. Grading is the benchmark's own end-to-end scorer in the sandbox, no model: CWE MRR@5 (C), line F1 (L),
+# and the repair replayed with the hidden frozen testbench (functional F, security V); the reward is the composite
+# score_100 / 100 (S = 23P + 15F + 24V + 11FV + 27PFV, P = 0.6C + 0.3L + 0.1 min(C, L)), its parts beside it. A grader
+# that fails is the trial's infrastructure, not a score. The tasks are written into the data directory below by
+# utils/convert.py (subset.txt: one instance from each of 100 of the 239 groups of instances that share no IP and no
+# injected file, stratified by source repository), so no IP is in two splits. README.md has the steps.
+#
+#   .venv/bin/python examples/secrtl/utils/convert.py convert --repo ~/.cache/hermit/secrtl-bench \
+#       --data ~/.cache/hermit/secrtl-bench-data/SecRTL-Bench_Data --out ~/.cache/hermit/harbor-tasks/secrtl@e6d6ab1
+#   python -m hermit.harbor.dataset prepare examples/secrtl/benchmark.yaml
+dataset:
+  ref: secrtl@e6d6ab1                  # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
+  data: ~/.cache/hermit/harbor-tasks/secrtl@e6d6ab1  # holds secrtl/ (the tasks)
+  split: {train: 20, val: 10, test: rest, seed: 42, stratify: source}  # 2:1:7 with seed 42 (70 test tasks)
+  smoke: [opencores-nec-1f9aa9bf-s01, cva6-cva6-corpus-controller-22b2b460-s01]  # iverilog, 1 file; Verilator, 10 files
+tasks_dir: tasks                       # the task directories (prepare's link, outside the checkout)
+agent_timeout_sec: null                # each task's own limit (1,800 s)
+harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor  # Harbor 0.28 with Modal's client (../labbench/modal/benchmark.yaml)
+environment:
+  type: modal
+  kwargs:
+    app_name: hermit-secrtl            # the Modal app every sandbox of these configs runs under
+    sandbox_timeout_secs: 3600         # a sandbox's lifetime at most: agent 1,800 s + verifier 900 s + setup, margin
+disk_gate_gb: 0                        # no local Docker: its disk gate off
