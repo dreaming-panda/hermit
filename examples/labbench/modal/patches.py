@@ -1,6 +1,7 @@
 """The patch `python -m hermit.harbor.dataset prepare` runs on LAB-Bench FigQA's tasks for Modal sandboxes
-(benchmark.yaml: dataset.patch): LAB-Bench's own patch (../utils/patches.py: the shuffle's seed and the verifier's
-fallback), then OpenCode in each task's image.
+(benchmark.yaml: dataset.patch): LAB-Bench's own patch (../utils/patches.py: the shuffle's seed, the verifier's
+fallback, and the agent's network: an allowlist of PyPI, since the public dataset on Hugging Face gives the answers),
+then OpenCode in each task's image.
 
 OpenCode. A Modal sandbox mounts nothing of this machine, and Harbor's installer (its opencode-v2 agent: Node by nvm,
 then npm) takes about 7 minutes a trial, where the agent takes under one. So each image gets OpenCode 2.2.6 on its

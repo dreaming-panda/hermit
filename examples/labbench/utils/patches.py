@@ -1,5 +1,5 @@
 """The patch `python -m hermit.harbor.dataset prepare` runs on LAB-Bench FigQA's tasks (benchmark.yaml:
-dataset.patch), on a download and again on a reuse. It closes two ways the published tasks let an agent score
+dataset.patch), on a download and again on a reuse. It closes three ways the published tasks let an agent score
 without reading the figure.
 
 The seed. Each task's container runs `environment/workspace/setup.py` when it starts: it shuffles the answer choices,
@@ -13,6 +13,13 @@ has stopped) runs `/app/setup.py` again when the mapping is missing. The mapping
 so a missing one is the agent's doing, and `/app/setup.py` is the agent's to rewrite: a script left there would run
 beside the right choice and could write a mapping that matches any letter. The patch removes the fallback; a missing
 mapping then scores 0 at the verifier's next check, which the published script already has.
+
+The network. The published tasks set no network for the agent's phase ([agent] has only its timeout), so the agent
+reaches the public internet, where LAB-Bench FigQA itself is: the Hugging Face dataset futurehouse/lab-bench (its
+datasets-server API among others) returns each question with its `ideal` answer, and skills learned on these tasks found
+it. The patch puts the agent's phase on an allowlist of PyPI alone (pypi.org, files.pythonhosted.org, *.pypi.org), so
+that `pip install pillow` and the like still work; Hermit adds the hosts of the agent's own model (Harbor's
+extra_allowed_hosts). The image's build, the container's start and the verifier keep the task's network.
 """
 from __future__ import annotations
 
@@ -42,14 +49,23 @@ FALLBACK = ("tests/test.sh",
             "# Hermit's patch (utils/patches.py): the mapping is written before the agent starts, so a missing one\n"
             "# is the agent's doing, and /app/setup.py the agent's to rewrite: it is not run again here.\n",
             "python3 /app/setup.py")
-PATCHES = (SEED, FALLBACK)
+PYPI = ("pypi.org", "files.pythonhosted.org", "*.pypi.org")
+NETWORK = ("task.toml",
+           '[agent]\ntimeout_sec = 300.0\n',
+           "[agent]\n# Hermit's patch (utils/patches.py): the agent reaches PyPI and its model's API (Hermit adds\n"
+           "# it), not the public internet, where FigQA's answers are (Hugging Face: futurehouse/lab-bench)\n"
+           'network_mode = "allowlist"\n'
+           "allowed_hosts = [" + ", ".join(f'"{host}"' for host in PYPI) + "]\n"
+           'timeout_sec = 300.0\n',
+           '[agent]\ntimeout_sec')
+PATCHES = (SEED, FALLBACK, NETWORK)
 
 
 def patch_tasks(tasks: Path) -> str:
-    """Each task's setup.py without the seed in the mapping it saves, and its verifier without the fallback; what was
-    done. Idempotent: a file already patched is left as it is. A file in neither form, or a task without both files,
-    is not what this patch knows: refused, with no task changed, before any task runs, so that someone reads it
-    first."""
+    """Each task's setup.py without the seed in the mapping it saves, its verifier without the fallback, and its
+    agent's phase on PyPI's allowlist; what was done. Idempotent: a file already patched is left as it is. A file in
+    neither form, or a task without all three files, is not what this patch knows: refused, with no task changed,
+    before any task runs, so that someone reads it first."""
     tasks = Path(tasks)
     edits, said, names = [], [], None
     for path, published, patched, gone in PATCHES:

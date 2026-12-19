@@ -1,9 +1,11 @@
 """LAB-Bench's patch (utils/patches.py:patch_tasks), which `python -m hermit.harbor.dataset prepare` runs on every
 download. The setup.py each task's container runs at its start saves the shuffle's seed beside the letters, and the
 right choice is the first one before the shuffle, so the seed names the answer; the verifier runs /app/setup.py, the
-agent's to rewrite, when the mapping is missing. The task directories here are built under tmp_path in the published
-layout (`<task>/environment/workspace/setup.py`, `<task>/tests/test.sh`), with a setup.py that saves its mapping as
-the published one does and a verifier holding the published fallback."""
+agent's to rewrite, when the mapping is missing; the agent's phase has the public network, where the Hugging Face
+dataset gives every answer. The task directories here are built under tmp_path in the published layout
+(`<task>/environment/workspace/setup.py`, `<task>/tests/test.sh`, `<task>/task.toml`), with a setup.py that saves its
+mapping as the published one does, a verifier holding the published fallback and a task.toml whose [agent] table sets
+only the timeout."""
 from __future__ import annotations
 
 import importlib.util
@@ -11,6 +13,7 @@ import json
 import random
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -52,7 +55,15 @@ VERIFIER = ('#!/bin/bash\nset -euo pipefail\nLOG_DIR="$1"\nmapping_file="$2"\nmk
             '    exit 1\nfi\necho 1 > "${LOG_DIR}/reward.txt"\n')
 
 
-def task(root: Path, name: str, setup: str = SETUP, verifier: str | None = VERIFIER) -> Path:
+# The published task.toml (figqa-0001's), every table as published: the agent's has its timeout alone.
+TASK_TOML = ('[metadata]\nauthor_name = "Terminal-Bench Community"\nauthor_email = "unknown"\ndifficulty = "medium"\n'
+             'category = "multiple-choice"\ntags = ["lab-bench", "figqa", "multiple-choice"]\n\n'
+             '[verifier]\ntimeout_sec = 300.0\n\n[agent]\ntimeout_sec = 300.0\n\n'
+             '[environment]\nbuild_timeout_sec = 600.0\ncpus = 1\nmemory_mb = 2048\nstorage_mb = 2048\n')
+
+
+def task(root: Path, name: str, setup: str = SETUP, verifier: str | None = VERIFIER,
+         toml: str | None = TASK_TOML) -> Path:
     """A task directory of the published layout; its setup.py."""
     path = root / name / "environment" / "workspace" / "setup.py"
     path.parent.mkdir(parents=True)
@@ -60,6 +71,8 @@ def task(root: Path, name: str, setup: str = SETUP, verifier: str | None = VERIF
     if verifier is not None:
         (root / name / "tests").mkdir()
         (root / name / "tests" / "test.sh").write_text(verifier, encoding="utf-8")
+    if toml is not None:
+        (root / name / "task.toml").write_text(toml, encoding="utf-8")
     return path
 
 
@@ -91,7 +104,8 @@ def test_the_published_mapping_gives_the_answer_away(tmp_path):
 def test_the_patched_setup_saves_the_letters_only(tmp_path):
     tasks = tmp_path / "tasks"
     setup = task(tasks, "figqa-0001")
-    assert load().patch_tasks(tasks) == "setup.py: 1 patched, 0 already patched; test.sh: 1 patched, 0 already patched"
+    assert load().patch_tasks(tasks) == ("setup.py: 1 patched, 0 already patched; test.sh: 1 patched, 0 already "
+                                         "patched; task.toml: 1 patched, 0 already patched")
     saved = run(setup, tmp_path)
     assert set(saved) == {"mapping"}                       # what the verifier reads, and no seed
     assert sorted(saved["mapping"].values()) == sorted(["the right choice", "wrong 1", "wrong 2", "wrong 3", "wrong 4"])
@@ -113,32 +127,61 @@ def test_a_second_prepare_finds_the_tasks_patched(tmp_path):
     tasks = tmp_path / "tasks"
     first, second = task(tasks, "figqa-0001"), task(tasks, "figqa-0002")
     patches = load()
-    assert patches.patch_tasks(tasks) == "setup.py: 2 patched, 0 already patched; test.sh: 2 patched, 0 already patched"
-    patched = first.read_text(), (tasks / "figqa-0001" / "tests" / "test.sh").read_text()
-    assert patches.patch_tasks(tasks) == "setup.py: 0 patched, 2 already patched; test.sh: 0 patched, 2 already patched"
+    assert patches.patch_tasks(tasks) == ("setup.py: 2 patched, 0 already patched; test.sh: 2 patched, 0 already "
+                                          "patched; task.toml: 2 patched, 0 already patched")
+    patched = (first.read_text(), (tasks / "figqa-0001" / "tests" / "test.sh").read_text(),
+               (tasks / "figqa-0001" / "task.toml").read_text())
+    assert patches.patch_tasks(tasks) == ("setup.py: 0 patched, 2 already patched; test.sh: 0 patched, 2 already "
+                                          "patched; task.toml: 0 patched, 2 already patched")
     assert first.read_text() == second.read_text() == patched[0]
     assert (tasks / "figqa-0002" / "tests" / "test.sh").read_text() == patched[1]
+    assert (tasks / "figqa-0002" / "task.toml").read_text() == patched[2]
 
 
 def test_tasks_patched_by_the_seed_alone_get_the_verifier_patched(tmp_path):
     tasks = tmp_path / "tasks"
     patches = load()
     task(tasks, "figqa-0001", setup=SETUP.replace(patches.SEED[1], patches.SEED[2]))   # an earlier prepare's patch
-    assert patches.patch_tasks(tasks) == "setup.py: 0 patched, 1 already patched; test.sh: 1 patched, 0 already patched"
+    assert patches.patch_tasks(tasks) == ("setup.py: 0 patched, 1 already patched; test.sh: 1 patched, 0 already "
+                                          "patched; task.toml: 1 patched, 0 already patched")
 
 
-@pytest.mark.parametrize("file", ["setup.py", "test.sh"])
+def test_tasks_patched_before_the_network_get_their_agent_closed(tmp_path):
+    tasks = tmp_path / "tasks"
+    patches = load()
+    task(tasks, "figqa-0001", setup=SETUP.replace(patches.SEED[1], patches.SEED[2]),     # the two earlier patches
+         verifier=VERIFIER.replace(patches.FALLBACK[1], patches.FALLBACK[2]))
+    assert patches.patch_tasks(tasks) == ("setup.py: 0 patched, 1 already patched; test.sh: 0 patched, 1 already "
+                                          "patched; task.toml: 1 patched, 0 already patched")
+
+
+def test_the_patched_agent_reaches_pypi_alone(tmp_path):
+    tasks = tmp_path / "tasks"
+    task(tasks, "figqa-0001")
+    load().patch_tasks(tasks)
+    patched = tomllib.loads((tasks / "figqa-0001" / "task.toml").read_text())
+    assert patched["agent"] == {"network_mode": "allowlist", "timeout_sec": 300.0,
+                                "allowed_hosts": ["pypi.org", "files.pythonhosted.org", "*.pypi.org"]}
+    published = tomllib.loads(TASK_TOML)
+    assert {k: v for k, v in patched.items() if k != "agent"} == {k: v for k, v in published.items() if k != "agent"}
+    assert "huggingface" not in " ".join(patched["agent"]["allowed_hosts"])
+
+
+@pytest.mark.parametrize("file", ["setup.py", "test.sh", "task.toml"])
 def test_a_file_the_patch_does_not_know_is_refused_with_no_task_changed(tmp_path, file):
     tasks = tmp_path / "tasks"
     known = task(tasks, "figqa-0001")                      # patched first, were the patch to write as it reads
     if file == "setup.py":
         task(tasks, "figqa-0002", setup=SETUP.replace('"seed": seed', '"seed": seed, "order": all_choices'))
-    else:
+    elif file == "test.sh":
         task(tasks, "figqa-0002", verifier=VERIFIER.replace("python3 /app/setup.py ||", "python3 /app/setup.py -v ||"))
+    else:                                                  # an agent's network set otherwise
+        task(tasks, "figqa-0002", toml=TASK_TOML.replace("[agent]\n", '[agent]\nnetwork_mode = "public"\n'))
     with pytest.raises(ValueError, match=f"figqa-0002.*{file}"):
         load().patch_tasks(tasks)
     assert known.read_text() == SETUP
     assert (tasks / "figqa-0001" / "tests" / "test.sh").read_text() == VERIFIER
+    assert (tasks / "figqa-0001" / "task.toml").read_text() == TASK_TOML
 
 
 def test_a_task_without_its_verifier_is_refused(tmp_path):
@@ -148,6 +191,15 @@ def test_a_task_without_its_verifier_is_refused(tmp_path):
     with pytest.raises(ValueError, match="not those with"):
         load().patch_tasks(tasks)
     assert (tasks / "figqa-0001" / "environment" / "workspace" / "setup.py").read_text() == SETUP
+
+
+def test_a_task_without_its_task_toml_is_refused(tmp_path):
+    tasks = tmp_path / "tasks"
+    task(tasks, "figqa-0001")
+    task(tasks, "figqa-0002", toml=None)
+    with pytest.raises(ValueError, match="not those with"):
+        load().patch_tasks(tasks)
+    assert (tasks / "figqa-0001" / "task.toml").read_text() == TASK_TOML
 
 
 def test_a_task_set_with_no_setup_is_refused(tmp_path):

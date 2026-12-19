@@ -8,7 +8,7 @@ the SkillOpt paper's protocol; the baseline is the same acting agent with no ada
 | Folder | What it runs |
 |---|---|
 | `utils/benchmark.yaml` | the task set (SkillOpt's split, the patch) and the settings every config shares: each question's own 300 s, no web search |
-| `utils/patches.py` | the patch: the shuffle's seed is not saved where the agent can read it, and the verifier no longer runs `/app/setup.py`, a script the agent can rewrite |
+| `utils/patches.py` | the patch: the shuffle's seed is not saved where the agent can read it, the verifier no longer runs `/app/setup.py`, a script the agent can rewrite, and the agent reaches PyPI and its model only, not the public dataset that holds the answers |
 | `utils/rows/` | `test_new_figures.txt`: the 102 test questions whose figure no training question has (`utils/figures.py` writes it) |
 | `baseline/` | `codex.yaml`, `claude.yaml`, `opencode_go.yaml`: `hermit eval --adapter none` on the 127 test questions (all 181 with `data.test=../utils/splits/all.txt` and a run name of its own: [Baseline](#baseline)) |
 | `skillopt/` | `run_codex.yaml`, `run_claude.yaml`: 4 SkillOpt epochs (`hermit train`), then the final skill's test (`hermit eval --adapter final`); `smoke_*.yaml` first |
@@ -39,7 +39,16 @@ when the mapping is missing, a file the agent can rewrite: a script left there w
 could write a mapping that matches any letter. `utils/patches.py` drops the seed from what setup.py saves (the verifier
 reads only the letters) and removes that fallback (the mapping is always written before the agent starts, so a missing
 one scores 0); prepare runs it on every download and records it in the lock. Harbor's oracle agent still scores 1 on the
-patched tasks. What the patch leaves open: the verifier runs in the agent's container, with the container's `python3`
+patched tasks. **The network.** The published tasks set no network for the agent (`task.toml`'s `[agent]` table
+holds its timeout alone), so it had the public internet, and FigQA is public there: the Hugging Face dataset
+`futurehouse/lab-bench` (its `datasets-server.huggingface.co` API, for one) returns each question with its `ideal`
+answer, the right choice's text. Skills learned on these tasks found it and fetched it. The patch puts the agent's phase
+on an allowlist of PyPI alone (`pypi.org`, `files.pythonhosted.org`, `*.pypi.org`, so `pip install pillow` still
+works); Hermit adds the hosts of the agent's own model. The image's build, the container's start (the shuffle) and the
+verifier keep the task's network. `modal/` runs the same patch before its own (`modal/patches.py`), each set in a data
+directory of its own. Results from before this change, E12 and E18 and hy4, ran with the network open; their test
+evaluations were audited and fetched no answer key, and a rerun with the network closed is planned. What the patch
+leaves open: the verifier runs in the agent's container, with the container's `python3`
 and the mapping in `/app`, which the agent, root in `python:3.11-slim`, can change; nothing here checks for that, and
 SkillOpt's learners read the verifier's output.
 
