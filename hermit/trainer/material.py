@@ -42,7 +42,9 @@ class Material:
         return self.root / f"step_{step:04d}"
 
     def write(self, step: int, epoch: int, commit: str, changed: bool, results: list[dict],
-              check_feedback: list[dict] | None) -> Path:
+              check_feedback: list[dict] | None, index: bool = True) -> Path:
+        """The step's directory (written anew), `current` pointing at it; with `index`, its line in index.jsonl (a
+        step whose batch is still growing is written without, then once more with it)."""
         d = self.step_dir(step)
         if d.exists():
             shutil.rmtree(d)
@@ -77,9 +79,10 @@ class Material:
         (d / "summary.json").write_text(json.dumps(summary, indent=1))
         if check_feedback:
             (d / "check_feedback.json").write_text(json.dumps(check_feedback, indent=1))
-        with open(self.root / "index.jsonl", "a") as index:
-            index.write(json.dumps({k: summary[k] for k in ("step", "epoch", "mean_score", "cost_usd", "adapter_changed")}
-                                   | {"tasks": len(results)}) + "\n")
+        if index:
+            with open(self.root / "index.jsonl", "a") as out:
+                out.write(json.dumps({k: summary[k] for k in ("step", "epoch", "mean_score", "cost_usd",
+                                                              "adapter_changed")} | {"tasks": len(results)}) + "\n")
         current = self.root / "current"
         if current.is_symlink() or current.exists():
             current.unlink()

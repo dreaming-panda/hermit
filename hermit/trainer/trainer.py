@@ -224,6 +224,8 @@ class Trainer:
         self.pipeline = None             # set when the run starts: the agent runs in its sandbox, never imported here
         self.judge = None                # set when the run starts (judge_for): a sandboxed judge is never imported here
         self.environments = None         # ... and the task set's own environments (task_environments), if any
+        self._batch: dict | None = None  # the running step's batch, for an Evolver that launches it (run_batch)
+        self._epoch_launched: set = set()   # ... and the training tasks its epoch's steps ran so far
         self._login_failed: LoginFailed | None = None   # a sign-in that failed inside a learner's tool call
         self.spec = find(d["evolver"]["name"], config.base)
         self.evolver, self.params = instantiate(self.spec, d["evolver"]["params"],
@@ -438,6 +440,10 @@ class Trainer:
                 # An epoch runs every training task once: the tasks of its steps already recorded are done.
                 ran = [t for r in done if r["epoch"] == epoch and not r.get("bootstrap") for t in r["tasks"]]
                 remaining = _without(self._order(epoch), ran)
+                if getattr(self.evolver, "launches_batch", False):
+                    step, wanted, last_feedback, session = self._launched_epoch(
+                        epoch, step, remaining, done, last_feedback, session, step_size)
+                    continue
                 while remaining:
                     # The Evolver's accepted request (checked when it was made), else the order's next tasks.
                     chosen = bool(wanted) and not _without(wanted, remaining)
@@ -467,6 +473,71 @@ class Trainer:
         if self.config.data["data"]["shuffle"]:
             random.Random(int(self.config.data["data"]["shuffle_seed"]) + epoch).shuffle(order)
         return order
+
+    def _launched_epoch(self, epoch: int, step: int, remaining: list, done: list, feedback, session,
+                        step_size: int):
+        """An epoch of an Evolver that launches its own batch (`launches_batch`): as many steps as the split has
+        batches of data.step_size, each with no batch run before it (unless the Evolver's `prerun` asks for the
+        epoch's next one); the Evolver runs the step's batch itself (run_batch), from any training task, the epoch's
+        not yet run ones given as Progress.remaining. A training task the epoch's steps did not run is not carried
+        over: the next epoch starts from the whole split again. Each step's record says how much of the split the
+        epoch has run so far (`coverage`)."""
+        import math
+        per_epoch = max(1, math.ceil(len(self.data.splits["train"]) / step_size))
+        recorded = [r for r in done if r["epoch"] == epoch and not r.get("bootstrap")]
+        launched = self._epoch_launched = {t for r in recorded for t in r["tasks"]}
+        for k in range(len(recorded), per_epoch):
+            step += 1
+            end = k == per_epoch - 1
+            progress = Progress(epoch, step, is_epoch_end=end, remaining=tuple(remaining))
+            chunk = remaining[:step_size] if self.evolver.prerun(progress, self.params) else []
+            record = self._step(progress, chunk, feedback, session, {"batch": "launched"})
+            launched |= set(record["tasks"])
+            remaining = _without(remaining, record["tasks"])
+            feedback = record.get("check_feedback_next")
+            session = record.get("session") or session
+            self.log(f"epoch {epoch}: {len(launched)} of {len(self.data.splits['train'])} training tasks run so far")
+            self._checkpoint(record)
+            if record["status"] == "stop" and self.config.data["trainer"]["allow_early_stop"]:
+                raise StopRun("the Evolver stopped the run (allow_early_stop)")
+        return step, None, feedback, session
+
+    def _run_batch_tool(self) -> FunctionTool:
+        """The step's batch for an Evolver that launches it (`launches_batch`): training tasks run with the step's
+        adapter (the one the Trainer's own batch would run), each record the step's rollout, written to the step's
+        learning material as it comes (`current`), and kept as the step's rollouts in its record."""
+        train = set(self.data.splits["train"])
+
+        def run_batch(task_ids: list) -> dict:
+            batch = self._batch
+            if batch is None:
+                raise ValueError("no step is running")
+            ids = [str(t) for t in task_ids]
+            unknown = [t for t in ids if t not in train]
+            if unknown:
+                raise ValueError(f"only training tasks may be run: {unknown[:5]}")
+            have = {str(r["id"]): r for r in batch["results"]}
+            again = [t for t in ids if t in have and unscored_cause(have[t]) is None]
+            if again or len(set(ids)) != len(ids):
+                raise ValueError(f"already in this step's batch: {sorted(set(again)) or ids}")
+            t0 = time.time()
+            results = run_tasks([self.data.tasks[t] for t in ids], batch["adapter"], self.pipeline, self.judge,
+                                concurrency=int(self.config["agent"]["concurrency"]), budget=self.budget,
+                                environments=self.environments)
+            batch["rollout_s"] += time.time() - t0
+            batch["launched_s"] += time.time() - t0
+            batch["results"] = [r for r in batch["results"] if str(r["id"]) not in ids] + results
+            self.material.write(batch["step"], batch["epoch"], batch["parent"], batch["changed"], batch["results"],
+                                batch["feedback"], index=False)
+            shown = [{k: r.get(k) for k in ("id", "status", "output", "judge", "cost_usd", "wall_s")}
+                     | ({"unscored": r["unscored"]} if r.get("unscored") else {}) for r in results]
+            return {"results": redact_value(shown), "material": str(self.material.step_dir(batch["step"]))}
+        return FunctionTool("run_batch", "Run training tasks as this step's batch (the step's adapter, as the "
+                            "Trainer's own batch): their records are the step's rollouts and learning material.",
+                            run_batch,
+                            source="run",
+                            input_schema={"type": "object", "required": ["task_ids"], "additionalProperties": False,
+                                          "properties": {"task_ids": {"type": "array", "items": {"type": "string"}}}})
 
     def _completed_steps(self) -> list[dict]:
         path = self.run_dir / "steps.jsonl"
@@ -517,6 +588,8 @@ class Trainer:
             # An Evolver that experiments: the training tasks' view and its written tasks (hermit.trainer.probes)
             from hermit.trainer.probes import tools_for
             tools.update(tools_for(self))
+        if getattr(self.evolver, "launches_batch", False):
+            tools["run_batch"] = self._run_batch_tool()
         for tool in tools.values():
             tool.log_path = self.run_dir / "tools.jsonl"
             tool.cancel = cancel
@@ -641,7 +714,7 @@ class Trainer:
         if progress:
             lines.append(f"Epoch {progress.epoch}, step {progress.step}"
                          + (" (last step of the epoch)." if progress.is_epoch_end else "."))
-            if progress.remaining:            # only an Evolver that chooses_tasks is given them
+            if progress.remaining:            # only an Evolver that chooses_tasks or launches_batch is given them
                 shown = ", ".join(progress.remaining[:50]) + (" ..." if len(progress.remaining) > 50 else "")
                 which = "the first epoch's" if progress.step == 0 else "this epoch's"   # step 0: the bootstrap
                 lines.append(f"Training tasks {which} steps have still to run ({len(progress.remaining)}): {shown}")
@@ -712,7 +785,16 @@ class Trainer:
         changed_since_last = self._last_rollout_commit is not None and parent != self._last_rollout_commit
         self._last_rollout_commit = parent
         # 3. material.
-        self.material.write(n, progress.epoch, parent, changed_since_last, results, feedback)
+        launched = getattr(self.evolver, "launches_batch", False)
+        self.material.write(n, progress.epoch, parent, changed_since_last, results, feedback, index=not launched)
+        if launched:                         # the Evolver runs the rest of the step's batch (run_batch)
+            self._batch = {"step": n, "epoch": progress.epoch, "parent": parent, "changed": changed_since_last,
+                           "feedback": feedback, "adapter": rollout_adapter, "results": list(results),
+                           "rollout_s": rollout_s, "launched_s": 0.0}
+            try:
+                return self._evolve("step", progress, parent, chunk, results, rollout_s, session, selection)
+            finally:
+                self._batch = None
         return self._evolve("step", progress, parent, chunk, results, rollout_s, session, selection)
 
     def _bootstrap(self) -> dict:
@@ -755,6 +837,16 @@ class Trainer:
             box, stopped, alive = self._call(what, lambda: method(ctx), progress=progress,
                                              timeout_s=float(d["trainer"]["call_timeout_min"]) * 60, cancel=cancel)
         evolver_s = time.time() - e0
+        if what == "step" and getattr(self, "_batch", None) is not None:
+            # the batch the Evolver launched: the step's rollouts, its material indexed now
+            results, rollout_s = self._batch["results"], self._batch["rollout_s"]
+            chunk = [str(r["id"]) for r in results]
+            self.material.write(n, progress.epoch, parent, self._batch["changed"], results, self._batch["feedback"])
+            evolver_s -= self._batch["launched_s"]           # the learner's time, its batch's apart
+            if selection is not None:
+                covered = self._epoch_launched | set(chunk)
+                selection["coverage"] = {"epoch_tasks_run": len(covered),
+                                         "training_tasks": len(self.data.splits["train"]), "step_batch": len(chunk)}
         # What the learner could write is read by this process from here on: no link out of it, no pipe in it.
         for place in (self.ws.adapter, self.ws.state, self.ws.scratch, self.ws.output):
             drop_unsafe(place)

@@ -1,6 +1,8 @@
 You improve a skill document that an agent reads before it solves tasks. This is step {step} of epoch {epoch}{epoch_end}.
-You work in the current directory. Your job this step: diagnose why the agent fails, run experiments that test your
-diagnosis, then propose a small, well-supported edit to the skill.
+You work in the current directory. Your job this step: choose and run the step's tasks, diagnose why the agent
+fails, test your diagnosis, then propose a small, well-supported edit to the skill. Nothing has been run for this
+step yet unless said below: the tasks you launch with the current skill are this step's batch, the evidence your
+edit is judged from.
 
 ## What you have (all paths relative to the current directory)
 
@@ -8,10 +10,11 @@ diagnosis, then propose a small, well-supported edit to the skill.
 - `train/`: the training data, read-only ({n_train} tasks): for each task `task.json` (its public row),
   `instruction.md` (what the agent is asked) and, when it has one, `environment/` (the files its environment is
   built from). `train/index.json` lists them. These are the only tasks you can see or run.
-- `evidence/batch/`: this step's batch, the current skill run on a batch of training tasks: `summary.json` (each
-  task's score and the grader's feedback) and one file per task (its trajectory). `evidence/step_NNNN/`: the earlier
-  steps' batches. `evidence/context.md`: this epoch's earlier steps (their edits, accepted or rejected, and why) and
-  the meta skill. `evidence/history.json`: each earlier step's outcome and its launches.
+- `evidence/step_NNNN/`: the earlier steps' batches (the skill of that step run on training tasks):
+  `summary.json` (each task's score and the grader's feedback) and one file per task (its trajectory).
+  `evidence/context.md`: this epoch's earlier steps (their edits, accepted or rejected, and why) and the meta skill.
+  `evidence/history.json`: each earlier step's outcome and its launches.
+- Training tasks not yet run this epoch: {remaining}. {seeded}
 - `task-info/`: the task description.
 - `notes.md`: your notes; kept for your next steps. Read it first, update it last.
 
@@ -35,23 +38,27 @@ hidden validation tasks, so aim for edits that generalize, never for one task's 
 - `launch(task_ids, skill)`: run tasks now, concurrently: original training task ids (their real grader's score)
   and registry ids `probe:<name>@v<k>` (your check's 0/1, evidence for you only: it never counts as a score).
   `skill` is `current` (the skill as it is) or `candidate` (the skill with your `edits.json` applied: write it first).
-  At most {cap} launches this step, both kinds together; a launch whose environment failed (status `infra`) is given
-  back. Each result names a trajectory file under `launches/`.
+  Original tasks run with the current skill form this step's batch (each at most once a step); runs with the
+  candidate and registered tasks are evidence for you only. At most {cap} launches this step, all kinds together
+  (a batch is {step_size} tasks); a launch whose environment failed (status `infra`) is given back. Each result names
+  a trajectory file under `launches/`. If you launch no original task with the current skill, the next
+  {step_size} tasks of the epoch are run as the batch after you finish.
 - `read_trajectory(handle)`: a launched run's trajectory (or a file under `evidence/`), a slice at a time.
 - `budget()`: launches left this step, and the run's remaining budget.
 
 ## How to work this step
 
-1. Read `notes.md`, `evidence/batch/summary.json`, the failing trajectories, `evidence/context.md` and
-   `list_tasks()`. Write down concrete hypotheses: what the agent does wrong, on which kinds of task, and what
-   instruction would change it.
+1. Read `notes.md`, `evidence/context.md`, `evidence/history.json`, the earlier steps' failing trajectories and
+   `list_tasks()`. Launch original tasks with the current skill (prefer those not yet run this epoch; cover the kinds
+   of task you have not seen) and read the failures. Write down concrete hypotheses: what the agent does wrong, on
+   which kinds of task, and what instruction would change it.
 2. Review the registry: which registered tasks still test an open hypothesis? Update or retire the rest. Register new
    tasks that isolate a failure (a smaller or sharper version of a failing task, a variant that checks one behaviour
    the skill should teach), each with its rationale. You can and should write such tasks: re-running the same tasks
    rarely tells you why they fail.
-3. Decide which original and registered tasks to launch this step (at most {cap}), with the current skill to
-   confirm a diagnosis and with your candidate to see whether your edit helps. Spend launches where the answer would
-   change your edit.
+3. Decide which further original and registered tasks to launch this step (at most {cap} launches in all), with the
+   current skill to confirm a diagnosis and with your candidate to see whether your edit helps. Spend launches where
+   the answer would change your edit.
 4. Write `edits.json`: SkillOpt's patch, `{"rationale": "...", "edits": [{"op": "append" | "insert_after" |
    "replace" | "delete", "target": "exact text of the current skill (not for append)", "content": "the new text",
    "rationale": "the evidence for this edit"}]}`. At most {edit_budget} edits; extra ones are ranked and cut. Keep

@@ -1,18 +1,22 @@
 """SkillOptExploreEvolver: SkillOpt (methods/skillopt) whose step evidence is gathered and whose patch is written by an
 experimenting learner, an agentic CLI session with a harness for launching tasks.
 
-Everything but the step's reflection is SkillOpt's, unchanged: the step's rollouts (the Trainer's batch of data.step_size
-training tasks, the default batch), the patch format, the textual learning rate (rank_and_select keeps at most that many
-edits), the bounded edit application, check_spec, the validation gate (paired over the tasks scored for every skill
-compared), the slow update and meta skill at an epoch's end, finalize, the budgets. In place of SkillOpt's minibatch
-reflection and merge (SkillOptEvolver._proposal), each step runs one learner session (`backend`: OpenCode, Codex,
-Claude Code, Pi, ...) in a sandbox of its own whose working directory (/w) holds:
+The learner chooses the step's batch while the step runs (`launches_batch`): the Trainer runs none before the step
+(`seed_batch: true`: but the run's first), and the original training tasks the learner launches with the current skill
+(the Trainer's run_batch) are the step's rollouts and learning material, as a fixed batch's would be. Every launch of
+the step counts against `max_launches_per_step` (null: data.step_size), so a step runs no more rollouts than SkillOpt's;
+an epoch has SkillOpt's number of steps (a task it did not run is not carried over). Then SkillOpt's step runs on that
+batch, unchanged but for its reflection: the patch format, the textual learning rate (rank_and_select keeps at most
+that many edits), the bounded edit application, check_spec, the validation gate (paired over the tasks scored for
+every skill compared), the slow update and meta skill at an epoch's end, finalize, the budgets. In place of SkillOpt's
+minibatch reflection and merge (SkillOptEvolver._proposal), the patch is the learner's. The learner is one session
+(`backend`: OpenCode, Codex, Claude Code, Pi, ...) in a sandbox of its own whose working directory (/w) holds:
 
   skill/<file>        the current skill (a copy: the skill changes only through edits.json)
   train/              the training data, read-only: each training task's public row, instruction and environment
                       files (hermit.trainer.probes.training_view; its tests only with expose_train_tests)
-  evidence/           the default batch's results as SkillOpt's reflection sees them (scores, judge feedback,
-                      trajectories), every earlier step's, the step buffer and meta skill, earlier steps' launches
+  evidence/           every earlier step's batch as SkillOpt's reflection sees it (scores, judge feedback,
+                      trajectories), the step buffer and meta skill, earlier steps' launches
   task-info/          the task description, read-only
   launches/           the trajectory of each run it launched
   notes.md            its notes, kept across steps
@@ -40,8 +44,9 @@ hypotheses about the failures, decide which original and registered tasks to lau
 edit.
 
 Its edits go through SkillOpt's update path as SkillOpt's merged patch would: ranked under the step's learning rate,
-applied, checked and gated on validation. A session that hands back no usable edit falls back to SkillOpt's own
-reflection on the default batch (`fallback_batch: true`), so a step never has less than SkillOpt's evidence and update.
+applied, checked and gated on validation. With `fallback_batch: true`, a session that launched no batch is followed by
+SkillOpt's (the epoch's next data.step_size tasks), and one that hands back no usable edit by SkillOpt's own reflection
+on the batch, so a step never has less than SkillOpt's evidence and update.
 
 Records: output/launches.jsonl (every launch and its result), output/learner_report.md, the session's log
 (output/learner-<backend>.jsonl), tools.jsonl (every tool call), the run's registry/<task id>/ (every registered
@@ -145,6 +150,8 @@ class Harness:
         self.cap, self.used, self.refunded, self.count = cap, 0, 0, 0
         self.skill, self.claude, self.state = skill, claude, state
         self.registry: dict = state.setdefault("registry", {})
+        self.batch: dict[str, dict] = {}            # the step's batch: task id -> its last result (current skill)
+        self.material = ctx.workspace.learning_material / f"step_{ctx.progress.step:04d}"
         self.lock = threading.RLock()
         self.handles = 0
         self.calls: list[dict] = []
@@ -286,6 +293,9 @@ class Harness:
                     raise LookupError(f"{ident!r} twice in one launch")
                 seen.add(ident)
                 if ident in self.train:
+                    if skill == "current" and ident in self.batch and self.batch[ident].get("status") != "infra":
+                        raise LookupError(f"{ident!r} is in this step's batch already (its run: "
+                                          f"{self.batch[ident].get('trajectory') or 'launches/'})")
                     valid.append((i, "original", ident, None))
                 elif ident.startswith("probe:"):
                     with self.lock:
@@ -317,7 +327,9 @@ class Harness:
         registered = [(i, ident, version) for i, kind, ident, version in taken if kind == "registered"]
         jobs, done = {}, {}
         with ThreadPoolExecutor(max_workers=2) as pool:       # both kinds at once, each concurrent in the Trainer
-            if originals:
+            if originals and skill == "current":         # the step's batch: its rollouts and learning material
+                jobs["original"] = pool.submit(ctx.tools["run_batch"], task_ids=[t for _, t in originals])
+            elif originals:                             # the candidate's runs: evidence only
                 jobs["original"] = pool.submit(ctx.tools["run_agent"], task_ids=[t for _, t in originals],
                                                adapter=str(adapter))
             if registered:
@@ -351,10 +363,22 @@ class Harness:
                 answer = {"status": "ok" if row.get("status") == "ok" else "agent_error",
                           "reward": float((row.get("judge") or {}).get("score") or 0.0),
                           "feedback": str((row.get("judge") or {}).get("feedback") or row.get("error") or "")[-3000:]}
-            handle = self._keep({**row, "trajectory": row.get("log")}, f"training task {tid}", answer) \
-                if row is not None else None
-            answers[i] = {"index": i, "id": tid, "kind": "original", "probe": False, **answer,
-                          **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
+            handle = None
+            if row is not None and skill == "current":       # its record in the step's learning material
+                from hermit.isolate import _safe
+                kept = self.material / "tasks" / f"{_safe(tid)}.json"
+                record = json.loads(kept.read_text()) if kept.is_file() else row
+                handle = self._keep(record, f"training task {tid} (this step's batch)", answer, base=self.material)
+            elif row is not None:
+                handle = self._keep({**row, "trajectory": row.get("log")}, f"training task {tid} (candidate)",
+                                    answer)
+            answers[i] = {"index": i, "id": tid, "kind": "original", "probe": False, "batch": skill == "current",
+                          **answer, **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
+            if skill == "current":
+                with self.lock:
+                    self.batch[tid] = answers[i]
+                    if answer.get("reward") is not None:
+                        self.state.setdefault("seen", {})[tid] = answer["reward"]
             self._log(skill, "original", {"task_id": tid}, answers[i])
         results = {str(r.get("id")): r for r in (done["registered"].get("results") or [])} \
             if registered and "registered" not in failed else {}
@@ -396,11 +420,11 @@ class Harness:
             self.used -= 1
             self.refunded += 1
 
-    def _keep(self, record: dict, title: str, answer: dict) -> str:
+    def _keep(self, record: dict, title: str, answer: dict, base: Path = Path("/")) -> str:
         with self.lock:
             self.handles += 1
             handle = f"L{self.handles}"
-        text = render(record, Path("/"), self.p, self.claude or claude_actor(record))
+        text = render(record, base, self.p, self.claude or claude_actor(record))
         head = f"# {handle}: {title}\n\nstatus: {answer.get('status')}; reward: {answer.get('reward')}\n" \
                f"feedback:\n{answer.get('feedback') or ''}\n\n"
         (self.root / "launches").mkdir(exist_ok=True)
@@ -421,7 +445,10 @@ class Harness:
         orig = [c["result"] for c in self.calls if c["kind"] == "original"]
         mine = [c["result"] for c in self.calls if c["kind"] == "registered"]
         step = self.ctx.progress.step
+        batch = [c["result"] for c in self.calls if c["kind"] == "original" and c["skill"] == "current"]
         return {"cap": self.cap, "charged": self.used, "given_back_infra": self.refunded,
+                "rollouts": {"batch": len(batch), "candidate": len(orig) - len(batch), "registered": len(mine),
+                             "total": len(orig) + len(mine)},
                 "original": {"launched": len(orig), **_tally(orig)},
                 "registered": {"launched": len(mine), **_tally(mine)},
                 "registry": {"registered": sorted(v["id"] for e in self.registry.values() for v in e["versions"]
@@ -492,43 +519,75 @@ def _tally(results: list) -> dict:
 
 
 class SkillOptExploreEvolver(SkillOptEvolver):
-    writes_tasks = True              # the Trainer gives it training_tasks and run_written_tasks (hermit.trainer.probes)
+    writes_tasks = True              # the Trainer gives it training_tasks, write_task and run_written_tasks
+    launches_batch = True            # ... and runs no batch before a step: the learner's launches are it (run_batch)
+
+    def prerun(self, progress, params: dict) -> bool:
+        """seed_batch: the run's first step starts from SkillOpt's fixed batch, as SkillOpt's would."""
+        return bool(params.get("seed_batch")) and progress.epoch == 1 and progress.step == 1
 
     def step(self, ctx: StepContext) -> StepResult:
-        self._usage, self._summary = [], None
+        """The learner session first (its launches of original tasks with the current skill are the step's batch),
+        the default batch when it launched none (fallback_batch), then SkillOpt's step on that batch, whose patch is
+        the learner's edits (_proposal)."""
+        from hermit.agent.base.interface import LoginFailed
+        self._usage, self._summary, self._patch = [], None, None
+        p = ctx.params
+        st = self._load(ctx)
+        state = st.setdefault("explore", {"steps": [], "seen": {}, "claude": False})
+        skill = (ctx.workspace.adapter / p.get("file", "ADAPTER.md")).read_text()
+        try:
+            self._patch, summary = self._explore(ctx, st, skill)
+        except LoginFailed:
+            raise
+        except Exception as exc:                                # noqa: BLE001 — the session's failure, recorded
+            summary = {"error": f"{type(exc).__name__}: {exc}"[:600]}
+        if ctx.cancel is not None and ctx.cancel.is_set():
+            return StepResult("failed", "stopped by the Trainer", usage=self._usage)
+        if not self._batch_ids(ctx) and p.get("fallback_batch", True):
+            # nothing launched as the step's batch: SkillOpt's, the epoch's next data.step_size tasks
+            size = int(summary.get("step_size") or len(ctx.progress.remaining) or 1)
+            default = list(ctx.progress.remaining[:size]) or list(summary.get("train_order") or [])[:size]
+            if default:
+                ctx.tools["run_batch"](task_ids=default)
+                summary["fallback_batch"] = default
+                summary.setdefault("rollouts", {})["fallback_batch"] = len(default)
+        summary.pop("train_order", None)
+        summary["batch"] = self._batch_ids(ctx)
+        self._summary = summary
+        state["steps"].append({"step": ctx.progress.step, "epoch": ctx.progress.epoch, **summary})
+        self._save(ctx, st)                       # the registry and the step's launches, before SkillOpt's step
         result = super().step(ctx)
         result.usage = [*result.usage, *self._usage]       # the learner session's, besides SkillOpt's metered calls
-        if self._summary is not None:
-            result.extra = {**(result.extra or {}), "launches": self._summary}
+        result.extra = {**(result.extra or {}), "launches": summary}
         return result
 
+    @staticmethod
+    def _batch_ids(ctx) -> list[str]:
+        """The step's batch so far: the tasks in its learning material."""
+        tasks = ctx.workspace.learning_material / f"step_{ctx.progress.step:04d}" / "tasks"
+        return sorted(json.loads(f.read_text())["id"] for f in tasks.glob("*.json")) if tasks.is_dir() else []
+
     def _proposal(self, ctx, st: dict, skill: str, records: list, results: list, meta: str, rec: dict):
-        p = ctx.params
-        state = st.setdefault("explore", {"steps": [], "seen": {}, "claude": False})
-        try:
-            patch, summary = self._explore(ctx, st, skill, records, meta, rec)
-        except Exception as exc:                                # noqa: BLE001 — the session's failure, recorded
-            from hermit.agent.base.interface import LoginFailed
-            if isinstance(exc, LoginFailed):
-                raise
-            patch, summary = None, {"error": f"{type(exc).__name__}: {exc}"[:600]}
-        self._summary = summary
-        rec["explore"] = summary
-        state["steps"].append({"step": ctx.progress.step, "epoch": ctx.progress.epoch, **summary})
         if ctx.cancel is not None and ctx.cancel.is_set():
             rec["proposal"] = "stopped"
             return STOPPED
-        if patch is not None:
+        if self._patch is not None:
             rec["proposal"] = "learner"
-            return patch
-        if p.get("fallback_batch", True):
-            rec["proposal"] = "fallback_skillopt"            # SkillOpt's own reflection on the default batch
+            return self._patch
+        if ctx.params.get("fallback_batch", True):
+            rec["proposal"] = "fallback_skillopt"            # SkillOpt's own reflection on the step's batch
             return super()._proposal(ctx, st, skill, records, results, meta, rec)
         rec["proposal"] = "none"
         return None
 
+    def _done(self, ctx, st: dict, rec: dict, skill: str, name: str, out: Path) -> StepResult:
+        if self._summary is not None:
+            rec.setdefault("explore", self._summary)
+        return super()._done(ctx, st, rec, skill, name, out)
+
     # ---------- the session ----------
-    def _explore(self, ctx, st: dict, skill: str, records: list, meta: str, rec: dict) -> tuple[dict | None, dict]:
+    def _explore(self, ctx, st: dict, skill: str) -> tuple[dict | None, dict]:
         from hermit.sandbox import read_regular
         p = ctx.params
         state = st["explore"]
@@ -543,15 +602,17 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         if notes.is_file():
             shutil.copyfile(notes, root / "notes.md")
         training = ctx.tools["training_tasks"](tests=bool(p.get("expose_train_tests", False)))
-        current = ctx.workspace.learning_material / "current"
-        batch = len(list((current / "tasks").glob("*.json"))) if (current / "tasks").is_dir() else len(records)
-        cap = int(p["max_launches_per_step"]) if p.get("max_launches_per_step") is not None else batch
+        size = int(training.get("step_size") or len(training["tasks"]))
+        seeded = self._batch_ids(ctx)                      # a batch the Trainer ran before the step (seed_batch)
+        cap = int(p["max_launches_per_step"]) if p.get("max_launches_per_step") is not None else size
+        cap = max(0, cap - len(seeded))                    # every rollout of the step counts: at most the batch
+        records = [json.loads(f.read_text()) for f in
+                   sorted(ctx.workspace.learning_material.glob("step_*/tasks/*.json"))]
         state["claude"] = bool(state.get("claude")) or any(claude_actor(r) for r in records)
-        for r in records:
-            state["seen"][str(r["id"])] = float(r["judge"]["score"])
-        self._evidence(ctx, st, root, records, meta, state["claude"])
+        meta = st["meta"].get(str(ctx.progress.epoch - 1), "") if p.get("use_meta_skill", True) else ""
+        self._evidence(ctx, st, root, meta, state["claude"])
         harness = Harness(self, ctx, root, training, cap, skill, state["claude"], state)
-        prompt = self._prompt(ctx, st, root, harness, len(training["tasks"]), training.get("kind"))
+        prompt = self._prompt(ctx, st, root, harness, len(training["tasks"]), training.get("kind"), size, seeded)
         (ctx.workspace.output / "learner_prompt.md").write_text(prompt)
         result = self._session(ctx, root, prompt, harness.tools(), Path(training["view"]))
         self._usage += list(result.usage or [])
@@ -562,10 +623,14 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         if kept is not None:
             notes.write_text(kept)
         patch, problems = self.read_edits(root)
-        summary = {**harness.summary(), "session": {"exit_code": result.exit_code,
-                                                     "failed": bool(result.extra.get("failed")),
-                                                     "timed_out": bool(getattr(result, "timed_out", False))},
-                   "edits": len(patch["edits"]) if patch else 0, **({"edit_problems": problems[:10]} if problems else {})}
+        summary = {**harness.summary(), "step_size": size, "seeded": seeded,
+                   "remaining_at_start": len(ctx.progress.remaining),
+                   "session": {"exit_code": result.exit_code, "failed": bool(result.extra.get("failed")),
+                               "timed_out": bool(getattr(result, "timed_out", False))},
+                   "edits": len(patch["edits"]) if patch else 0,
+                   **({"edit_problems": problems[:10]} if problems else {}),
+                   "train_order": [t["id"] for t in training["tasks"]]}
+        summary["rollouts"]["seeded"] = len(seeded)
         if patch is not None:
             (ctx.workspace.output / "learner_edits.json").write_text(json.dumps(patch, ensure_ascii=False, indent=1))
         return patch, summary
@@ -654,19 +719,17 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         return {"reasoning": reasoning, "edits": edits}, problems
 
     # ---------- what the learner reads ----------
-    def _evidence(self, ctx, st: dict, root: Path, records: list, meta: str, claude: bool) -> None:
-        """evidence/: this step's default batch (batch/), every earlier step's (step_NNNN/), each run rendered as
+    def _evidence(self, ctx, st: dict, root: Path, meta: str, claude: bool) -> None:
+        """evidence/step_NNNN/: every earlier step's batch (and this step's seed batch, if any), each run rendered as
         SkillOpt's reflection reads it; context.md (SkillOpt's step buffer, the meta skill); history.json (each earlier
         step's gate outcome and launches; validation only as the gate's aggregate scores)."""
         from skillopt.engine.trainer import _format_step_buffer
         p = ctx.params
         ev = root / "evidence"
         material = ctx.workspace.learning_material
-        current = (material / "current").resolve() if (material / "current").exists() else None
         steps = sorted(d for d in material.glob("step_*") if d.is_dir() and (d / "tasks").is_dir())
         for d in steps:
-            here = d.resolve() == current
-            out = ev / ("batch" if here else d.name)
+            out = ev / d.name
             out.mkdir(exist_ok=True)
             rows = []
             for f in sorted((d / "tasks").glob("*.json")):
@@ -697,7 +760,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                    for h in st["history"]]
         (ev / "history.json").write_text(json.dumps(history, ensure_ascii=False, indent=1, default=str))
 
-    def _prompt(self, ctx, st: dict, root: Path, harness: Harness, n_train: int, kind: str | None) -> str:
+    def _prompt(self, ctx, st: dict, root: Path, harness: Harness, n_train: int, kind: str | None, size: int,
+                seeded: list) -> str:
         from skillopt.optimizer.scheduler import build_scheduler
         p = ctx.params
         total = int(p.get("total_steps") or 0)
@@ -706,7 +770,10 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         values = {"step": ctx.progress.step, "epoch": ctx.progress.epoch,
                   "epoch_end": " (the last of its epoch)" if ctx.progress.is_epoch_end else "",
                   "skill": f"skill/{Path(p.get('file', 'ADAPTER.md')).name}", "cap": harness.cap,
-                  "edit_budget": lr, "n_train": n_train,
+                  "edit_budget": lr, "n_train": n_train, "step_size": size,
+                  "remaining": ", ".join(ctx.progress.remaining) or "(none: every training task has run this epoch)",
+                  "seeded": (f"This step's batch already holds {len(seeded)} tasks the Trainer ran first "
+                             f"(evidence/step_{ctx.progress.step:04d}/); your cap counts them.") if seeded else "",
                   "kind": ("tasks in their own environments (Harbor task directories): a written task's check runs "
                            "inside the task's environment after the agent, like its tests; `files` are put in the "
                            "agent's working directory")

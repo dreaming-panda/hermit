@@ -482,7 +482,8 @@ def tools_for(trainer) -> dict:
         else:
             listed = training_view([trainer.data.tasks[t] for t in train_ids], trainer.environments, out,
                                    tests=bool(tests))
-        return {"tasks": listed, "view": str(out), "kind": "local" if local else "environment"}
+        return {"tasks": listed, "view": str(out), "kind": "local" if local else "environment",
+                "step_size": int(trainer.config.data["data"]["step_size"])}
 
     def place_of(task_id: str) -> Path:
         if not TASK_ID.fullmatch(str(task_id)):

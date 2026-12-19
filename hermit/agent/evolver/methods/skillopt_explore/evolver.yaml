@@ -2,7 +2,8 @@ description: >-
   SkillOpt whose step evidence is gathered and whose patch is written by an experimenting learner, an
   agentic CLI session that sees the training data and the step's results, keeps a registry of tasks it writes (a training
   task's environment, a new instruction, its own check: evidence only, never scored) and launches original and
-  registered tasks within a per-step cap before it proposes the edit; SkillOpt's update path, validation gate, slow
+  registered tasks within a per-step cap (its original launches with the current skill are the step's batch: the
+  Trainer runs none before the step) before it proposes the edit; SkillOpt's update path, validation gate, slow
   update and finalize unchanged. Uses the run's `llm` (ranking, slow update, meta skill, fallback) and run_agent.
 class: hermit.agent.evolver.methods.skillopt_explore.evolver:SkillOptExploreEvolver
 needs: [validation_data, llm]   # llm: SkillOpt's own calls; the learner session is `backend` below
@@ -19,8 +20,11 @@ params:
   prompt: EXPLORE.md          # the step's prompt (placeholders filled per step)
   session_timeout_s: 3600     # one session's time; null: the Trainer's call_timeout_min only
   # the harness
-  max_launches_per_step: null # launches a step, original and registered together; null: the step's batch size
-  fallback_batch: true        # no usable edit from the session: SkillOpt's own reflection on the step's batch
+  max_launches_per_step: null # rollouts a step, every launch counted (the step's batch, candidate runs, registered
+                              # tasks); null: data.step_size, so a step runs no more than SkillOpt's batch
+  seed_batch: false           # true: the run's first step starts from SkillOpt's fixed batch (counted in the cap)
+  fallback_batch: true        # the session ran no batch: the epoch's next data.step_size tasks are; it handed back no
+                              # usable edit: SkillOpt's own reflection on the step's batch
   expose_train_tests: false   # true: train/ also holds each training task's tests/
   evidence_chars: 30000       # characters of each trajectory the learner reads (its middle left out)
   check_timeout_s: 300        # a written task's check on a local task set (a Harbor task's: its verifier timeout)

@@ -3,7 +3,8 @@
 # reflection done by an experimenting learner: an OpenCode session (DeepSeek V4.1 Flash, medium effort, the same Go
 # subscription) that reads the training questions and the step's results, keeps a registry of questions it writes
 # (a training question rephrased or narrowed, with its own check on the agent's answer: evidence only, never scored),
-# launches up to 40 original and registered questions a step, then writes SkillOpt's patch, which SkillOpt's
+# launches up to 40 original and registered questions a step (its launches of original questions with the
+# current skill are the step's batch: nothing is run before the step), then writes SkillOpt's patch, which SkillOpt's
 # learning rate, gate and slow update take as before. Written tasks here are rows (local tasks): the check reads the
 # agent's answer from $PROBE_OUTPUT in a sandbox of its own; `files` are not available.
 #
@@ -43,7 +44,8 @@ evolver:
     effort: medium
     web_search: false
     session_timeout_s: 3600
-    max_launches_per_step: null                  # the step's batch size (40, then 29): at most twice SkillOpt's rollouts
+    max_launches_per_step: null                  # data.step_size (40): every rollout of a step, SkillOpt's count
+    seed_batch: false                            # the first step's batch is the learner's too
     fallback_batch: true                         # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false
     total_steps: 8                               # 4 epochs of two steps: the learning rate's cosine from 4 to 2

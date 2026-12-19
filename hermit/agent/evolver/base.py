@@ -33,7 +33,8 @@ class Progress:
     epoch: int
     step: int
     is_epoch_end: bool
-    remaining: tuple[str, ...] = ()   # for an Evolver that chooses_tasks: the epoch's training tasks not yet run
+    remaining: tuple[str, ...] = ()   # for an Evolver that chooses_tasks or launches_batch: the epoch's training
+                                      # tasks not yet run
 
 
 class Tool(Protocol):
@@ -105,6 +106,16 @@ class Evolver(ABC):
     # True: the Evolver chooses the next step's tasks (StepResult.next_tasks); only then does it see the epoch's
     # remaining training tasks (Progress.remaining, and in the call's message).
     chooses_tasks: bool = False
+    # True: the Trainer runs no batch before a step (but where `prerun` says so); the Evolver runs the step's batch
+    # itself during the step through the `run_batch` tool, from any training task (the epoch's not yet run ones are
+    # Progress.remaining), and those runs are the step's rollouts. An epoch has as many steps as the split has batches
+    # of data.step_size.
+    launches_batch: bool = False
+
+    def prerun(self, progress: "Progress", params: dict) -> bool:
+        """For an Evolver that launches its batch: whether the Trainer runs the epoch's next fixed batch before this
+        step all the same (a first step's seed batch, say)."""
+        return False
 
     def setup(self, ctx: Context) -> None:
         """Optional: before the first step (for example, initialise Training State)."""

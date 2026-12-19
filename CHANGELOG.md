@@ -161,10 +161,12 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   Codex, Claude Code, Pi, ...) that reads the training data (never validation or test) and the step's results, keeps a
   registry of tasks it writes (a training task's environment, a new instruction, its own check as the only verifier;
   versioned, persisted across steps and resumes) and launches original and registered tasks within a per-step cap
-  before it writes SkillOpt's patch; SkillOpt's update path, gate, slow update and finalize unchanged, and SkillOpt's
-  own reflection when the session hands back no edit. A written task's check result is evidence only, never scored.
+  before it writes SkillOpt's patch; its launches of original tasks with the current skill are the step's batch (no
+  batch is run before the step; every launch within `data.step_size`), SkillOpt's update path, gate, slow update and
+  finalize unchanged, and SkillOpt's batch and reflection when the session launches or edits nothing. A written task's check result is evidence only, never scored.
   The Trainer gives an Evolver that sets `writes_tasks = True` the tools `training_tasks`, `write_task` and
-  `run_written_tasks` (hermit/trainer/probes.py). Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
+  `run_written_tasks` (hermit/trainer/probes.py); one that sets `launches_batch = True` runs each step's batch itself
+  (`run_batch`, `Evolver.prerun`; each step's record has the epoch's `coverage`). Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
   `examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml`.
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format

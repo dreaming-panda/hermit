@@ -181,6 +181,13 @@ label)`, which runs registered tasks through the run's acting agent, sandbox and
 only verifier; its 0/1 (or `check_failed`) is evidence for the learner and is never scored: written tasks stay outside
 the learning material's rollouts, every mean, every gate and every report.
 
+An Evolver whose class sets `launches_batch = True` (also `skillopt_explore`) chooses each step's batch while the step
+runs. The Trainer runs no batch before the step, unless the Evolver's `prerun(progress, params)` asks for the epoch's
+next one. During the step the Evolver runs training tasks through the `run_batch(task_ids)` tool, with the step's
+adapter. Their records are the step's rollouts and learning material, exactly as the Trainer's own batch's would be.
+`Progress.remaining` names the epoch's training tasks not yet run. An epoch has as many steps as the split has
+batches of `data.step_size`; a task the epoch did not run is not carried over. Each step's record has `coverage`.
+
 The Evolver may also call `check_spec` before returning. The Trainer still makes the acceptance decision from the
 returned files. Passing specification checks does not establish better performance.
 

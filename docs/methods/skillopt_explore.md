@@ -20,25 +20,50 @@ slow update, meta skill and the fallback reflection), and give the learner sessi
 
 ## A step
 
-1. The Trainer runs the current skill on the step's batch (`data.step_size` training tasks): the default batch, the
-   same evidence SkillOpt reflects on, written to the learning material and scored as SkillOpt's.
-2. A learner session starts in a sandbox of its own. Its working directory holds a copy of the skill, `train/` (each
+The learner chooses each step's batch while the step runs. The Trainer runs no fixed batch before the step, and the
+step's rollouts are what the learner launches.
+
+1. A learner session starts in a sandbox of its own. Its working directory holds a copy of the skill, `train/` (each
    training task's public row, instruction and environment files, read-only; `tests/` only with
-   `expose_train_tests: true`, `solution/` never), `evidence/` (this step's batch and every earlier step's, as SkillOpt's
-   reflection reads them: scores, grader feedback, trajectories; SkillOpt's step buffer and meta skill; each earlier
-   step's gate outcome and launches), `task-info/`, its own `notes.md`, kept across steps. It never sees a validation or
-   test task, id or result other than the gate's aggregate scores, nor the run's state, learning material or logs.
-3. The session works with its harness tools over a task registry (below): it reviews the registry and the results,
-   registers or updates tasks that test specific hypotheses, launches original and registered tasks up to the step's
-   cap, and reads their trajectories.
-4. It writes `edits.json`, SkillOpt's patch: `{"rationale": ..., "edits": [{"op": "append" | "insert_after" |
-   "replace" | "delete", "target": ..., "content": ...}]}`. The evolver takes these edits where SkillOpt takes its merged
-   patch: `rank_and_select` keeps at most the step's learning rate of them, they are applied, `check_spec` checks the
-   candidate and the validation gate (paired over the tasks scored for every skill compared) decides. The learner never
-   writes the skill itself.
-5. With `fallback_batch: true` (the default), a session that hands back no usable edit (it failed, timed out, or wrote
-   none) is followed by SkillOpt's own reflection on the default batch, so a step never has less than SkillOpt's
-   evidence and update. The step record says which (`proposal`: `learner`, `fallback_skillopt` or `none`).
+   `expose_train_tests: true`, `solution/` never), `evidence/` (every earlier step's batch, as SkillOpt's reflection
+   reads it: scores, grader feedback, trajectories; SkillOpt's step buffer and meta skill; each earlier step's gate
+   outcome and launches), `task-info/`, and its own `notes.md`, kept across steps. Its prompt names the epoch's training
+   tasks not yet run. It never sees a validation or test task, id or result other than the gate's aggregate scores,
+   nor the run's state, learning material or logs.
+2. The session works with its harness tools over a task registry (below). It reviews the registry and the evidence,
+   registers or updates tasks that test specific hypotheses, launches original and registered tasks, and reads their
+   trajectories.
+   - **The batch.** Original training tasks launched with the current skill are the step's batch. They run through
+     the Trainer's `run_batch` with the step's adapter and are written to the step's learning material, exactly as the
+     Trainer's own batch would be. They are the step's rollouts in `steps.jsonl`, and SkillOpt's step reads them.
+   - **Evidence only.** Original tasks launched with the candidate skill, and registered tasks, are evidence for the
+     learner only.
+   - **The cap.** `max_launches_per_step` (default `data.step_size`) counts every launch. A step therefore runs at
+     most a batch's worth of rollouts, the same count as SkillOpt, plus the gate's validation runs as in SkillOpt.
+3. It writes `edits.json`, SkillOpt's patch: `{"rationale": ..., "edits": [{"op": "append" | "insert_after" |
+   "replace" | "delete", "target": ..., "content": ...}]}`. The learner never writes the skill itself.
+4. **Fallbacks.** If the session launched no original task with the current skill, the epoch's next
+   `data.step_size` tasks are run as the batch (`fallback_batch: true`), as SkillOpt's step would run them. Then
+   SkillOpt's step runs on the batch. Where SkillOpt would reflect and merge, it takes the learner's edits. If there are
+   none (the session failed, timed out or wrote none), it runs SkillOpt's own reflection
+   (also `fallback_batch`). Every step then goes through SkillOpt's update path:
+   - `rank_and_select` keeps at most the step's learning rate of edits;
+   - they are applied and `check_spec` checks the result;
+   - the validation gate decides, paired over the tasks scored for every skill compared;
+   - at an epoch's end, the slow update and meta skill run.
+
+   The step record says which source the patch came from (`proposal`: `learner`, `fallback_skillopt` or `none`).
+
+**Epochs.** An epoch has as many steps as SkillOpt's: the training split's size divided by `data.step_size`, rounded
+up. The learner may launch any training task, and a task may be run again in a later step of the same epoch. Training
+tasks an epoch's steps did not run are not carried over: the next epoch starts from the whole split. Coverage is
+visible:
+- each step's record in `steps.jsonl` has `coverage: {epoch_tasks_run, training_tasks, step_batch}`;
+- the Trainer logs, after each step, how many of the split's tasks the epoch has run so far.
+
+**First step.** The learner decides the first step's batch too: it has the training data and can launch original
+tasks. With `seed_batch: true`, the run's first step starts from SkillOpt's fixed batch, run by the Trainer before
+the session. That batch counts against the step's cap, so the learner can then launch only what the cap leaves.
 
 ## The harness
 
@@ -69,9 +94,11 @@ Launch rules:
 
 - Only training task ids and active registry ids are accepted. A validation, test or unknown id, a retired task or a
   superseded version is rejected, without saying which split an id belongs to.
-- At most `max_launches_per_step` launches a step, both kinds together (null: the step's batch size, so the learner can
-  at most double the step's rollouts). Entries over the cap are rejected. A launch whose environment failed (`infra`,
-  after the run's own retries), or whose base task the run marked unavailable, is given back.
+- An original task joins the step's batch once per step. It may be launched again only if its run failed for
+  infrastructure reasons.
+- At most `max_launches_per_step` launches a step, every kind together (null: `data.step_size`). Entries over the cap
+  are rejected. A launch whose environment failed (`infra`, after the run's own retries), or whose base task the run
+  marked unavailable, is given back.
 - Launches run through the run's rollout machinery: the acting agent, its sandbox, the task's network policy and
   resources, retries for infrastructure failures and unscored accounting. Their cost counts toward the run's budget.
 - An original task's reward is its real verifier's. A registered task's reward is its check's, flagged `probe`. It is
@@ -100,8 +127,9 @@ Launch rules:
   `run_agent`).
 - `registry/`: every registered version with its provenance and run records.
 - The step's record: `explore` in each `history` entry of `state/skillopt.json`, and `launches` in
-  `step_result.json`'s `extra`. Both summarize the step's launches (original and registered, their rewards, check
-  failures, infrastructure failures) and the registry's changes.
+  `step_result.json`'s `extra`. Both summarize the step's launches, its rollout counts (`rollouts`: `batch`,
+  `candidate`, `registered`, `total`, `seeded`, `fallback_batch`), the registry's changes and the batch.
+- `steps.jsonl`: the step's batch as its `tasks` and `rollout`, `batch: launched`, and `coverage`.
 
 ## Parameters and defaults
 
@@ -111,8 +139,9 @@ Launch rules:
 
 ## Cost and limitations
 
-- The Trainer always runs the default batch before the step, and launches come on top of it. With the default cap a
-  step runs up to twice SkillOpt's rollouts, plus the learner session. Set `max_launches_per_step` lower to bound this.
+- A step runs at most `max_launches_per_step` rollouts (default `data.step_size`), so rollout counts compare directly
+  with SkillOpt's. The learner session comes on top, as do SkillOpt's validation and epoch-end runs.
+- The learner chooses its batch, so an epoch need not cover the training split. Watch `coverage`.
 - A learner on a subscription shares the plan with the acting agent and SkillOpt's `llm` calls.
 - If the training data holds what the validation and test tasks ask (shared files, duplicated questions), the learner
   can still read it. The split is the boundary.
