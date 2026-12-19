@@ -1174,3 +1174,23 @@ def test_prepare_takes_a_grouped_split_from_the_dataset_block(tmp_path):
     bench.write_text("dataset:\n  ref: demo@1\n  split: {train: 2, test: rest, groups: project}\n")
     with pytest.raises(ValueError, match="group"):
         dataset.dataset_block(bench)
+
+
+def test_lock_skip_leaves_data_fetched_on_demand_out_of_the_lock(tmp_path):
+    """dataset.lock_skip: the files it names are left out of every task's digest and recorded in the lock, so a task
+    converted without its data (a skeleton) and with it lock alike; anything else that changes still fails the
+    check; a block whose lock_skip is not the lock's is refused without --force."""
+    tasks = tmp_path / "tasks"
+    task = make_task(tasks, "t1")
+    lock = dataset.lock_of(tasks, skip=["environment/data/*"])
+    assert lock["skip"] == ["environment/data/*"]
+    (tmp_path / "dataset.lock").write_text(json.dumps(lock))
+    write(task / "environment" / "data" / "src.tgz", "gated bytes")      # its data fetched: the same lock
+    assert dataset.check_lock(tasks, tmp_path / "dataset.lock") == []
+    assert dataset.digest(task) != dataset.digest(task, ["environment/data/*"])
+    write(task / "instruction.md", "changed\n")
+    assert dataset.check_lock(tasks, tmp_path / "dataset.lock") == ["task changed since the lock: t1"]
+    bench = tmp_path / "benchmark.yaml"
+    bench.write_text("dataset:\n  ref: demo@1\n  lock_skip: 3\n")
+    with pytest.raises(ValueError, match="lock_skip"):
+        dataset.dataset_block(bench)

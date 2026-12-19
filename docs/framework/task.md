@@ -492,7 +492,9 @@ a task.toml `[metadata]` field its share of every split (largest remainders), an
 another field's value (a project, a shared fix) in one split: the groups, in a seeded order, fill train, then val,
 whole, and the rest go to test, each stratum (a group's most common value of `stratify`) filling its own share. A
 grouped split's sizes are approximate (within the largest group's size); prepare prints the actual ones and writes
-them to `splits/`. A benchmark
+them to `splits/`. `lock_skip: [<glob>, ...]` leaves the task files it names out of every digest (and records them
+in the lock): data a benchmark fetches on demand (gated, large), so a checkout's tasks converted without it lock as
+those converted with it, and `prepare` works on either. A benchmark
 of your own is written as task directories by your `utils/benchmark/prepare.py` (`write_task`; a verifier of its own
 goes into `tests/`, uploaded after the agent ran, so the answer is never where the agent can read it; see
 `examples/officeqa/utils/harbor/build_tasks.py`). A task set of task directories that Hermit runs in its own sandbox or

@@ -49,6 +49,9 @@ the block), everything written beside that file:
                                    # is its patch's own
       image_sizes: false           # true: image_sizes.json, the registry's compressed size of each task's prebuilt
                                    # image (`docker manifest inspect`), for the runner's disk gate
+      lock_skip: [environment/data/*]   # globs of task files the lock leaves out of every digest (recorded in it):
+                                   # data fetched on demand, so the tasks converted without it and with it have the
+                                   # same lock (a skeleton checkout's prepare, then a split's tasks with their data)
 
 It writes `tasks` (a link to the task directories), `tasks.jsonl`, `dataset.lock`, `splits/{all,train,val,test,
 smoke}.txt` and, with `image_sizes: true`, `image_sizes.json`. Tasks already in the data directory are reused, unless
@@ -72,6 +75,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import errno
 import fcntl
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -97,7 +101,7 @@ TASKS_ROOT = "~/.cache/hermit/harbor-tasks"
 HARBOR = "~/.cache/hermit/harbor-venv/bin/harbor"
 SPLITS = ("all", "train", "val", "test", "smoke")
 DATASET_KEYS = {"ref", "data", "repo", "registry_url", "registry_path", "rollouts", "split", "smoke", "patch", "view",
-                "image_sizes"}
+                "image_sizes", "lock_skip"}
 SOURCE_KEYS = ("repo", "registry_url", "registry_path")  # Harbor's options that pick a ref's tasks, besides the ref
 SOURCE_FILE = ".hermit-source.json"                      # in a data directory: its download's source and patch
 
@@ -138,11 +142,19 @@ def write_jsonl(rows: list[dict], out: Path) -> None:
 
 # ---- the lock ----------------------------------------------------------------------------------------------------
 
-def digest(task_dir: Path) -> str:
+def skipped(rel: str, skip=()) -> bool:
+    """Whether a task's file (its path relative to the task, posix) is one the lock leaves out (`skip`: globs,
+    fnmatch's, matched against that path)."""
+    return any(fnmatch.fnmatchcase(rel, str(pattern)) for pattern in skip or ())
+
+
+def digest(task_dir: Path, skip=()) -> str:
     """sha256 of the task directory's contents: every file's relative path, mode and bytes, in path order (what
     RSIHub's dataset manifests hash too); of the mode only whether the file is executable, as git keeps it (755 or
     644): the group's and others' bits are the umask's at download, not the task's. A link is hashed by its own text,
-    as git keeps it, never by what it leads to (a file or a folder outside the task, or none)."""
+    as git keeps it, never by what it leads to (a file or a folder outside the task, or none). A file whose relative
+    path matches one of `skip`'s globs (dataset.lock_skip: data fetched on demand, which a task converted without it
+    lacks) is left out, there or not."""
     task_dir = Path(task_dir)
     h = hashlib.sha256()
     for top, dirs, names in os.walk(task_dir):
@@ -155,6 +167,8 @@ def digest(task_dir: Path) -> str:
             if name.endswith(".pyc"):
                 continue
             rel = path.relative_to(task_dir).as_posix()
+            if skip and skipped(rel, skip):
+                continue
             if path.is_symlink():                                          # a link to a file, or to nothing
                 h.update(f"{rel}\0link\0{os.readlink(path)}\0".encode())
                 continue
@@ -165,12 +179,15 @@ def digest(task_dir: Path) -> str:
     return h.hexdigest()
 
 
-def lock_of(tasks_dir: Path, *, source: dict | None = None) -> dict:
+def lock_of(tasks_dir: Path, *, source: dict | None = None, skip=()) -> dict:
     """The lock of the tasks under `tasks_dir`: each one's digest, their source and when they were locked; no path of
-    this machine (a lock is committed beside its benchmark file)."""
-    tasks = {t.name: digest(t) for t in task_dirs(tasks_dir)}
+    this machine (a lock is committed beside its benchmark file). With `skip` (globs of files left out of each
+    digest), the lock records them, and check_lock leaves the same files out."""
+    skip = sorted({str(p) for p in skip or ()})
+    tasks = {t.name: digest(t, skip) for t in task_dirs(tasks_dir)}
     return {"schema": LOCK_SCHEMA, "source": source or {},
-            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "tasks": tasks}
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **({"skip": skip} if skip else {}), "tasks": tasks}
 
 
 def _locked_as(lock) -> dict | None:
@@ -196,11 +213,14 @@ def check_lock(tasks_dir: Path, lock_path: Path) -> list[str]:
     except (OSError, ValueError, RecursionError) as exc:
         return [f"lock unreadable: {exc}"]
     recorded = lock.get("tasks") or {}
+    skip = lock.get("skip") or []
+    if not isinstance(skip, list):
+        return ["lock unreadable: its skip is not a list of globs"]
     present = {t.name: t for t in task_dirs(tasks_dir)}
     problems = [f"task missing on disk: {n}" for n in sorted(set(recorded) - set(present))]
     problems += [f"task not in the lock: {n}" for n in sorted(set(present) - set(recorded))]
     for name in sorted(set(recorded) & set(present)):
-        if digest(present[name]) != recorded[name]:
+        if digest(present[name], skip) != recorded[name]:
             problems.append(f"task changed since the lock: {name}")
     return problems
 
@@ -494,6 +514,7 @@ def dataset_block(benchmark: Path) -> dict:
                                           and "train" in split_spec and "test" in split_spec):
         raise ValueError("dataset.split is in_sample or {train, val, test (a number or rest), seed, stratify (a "
                          "task.toml [metadata] field), group (a [metadata] field whose tasks stay in one split)}")
+    _lock_skip(block)
     return block
 
 
@@ -666,6 +687,15 @@ def _download_whole(get, ref: str, data: Path) -> Path:
     return data / tasks
 
 
+def _lock_skip(block: dict) -> list[str]:
+    """dataset.lock_skip: a list of globs (or one), checked."""
+    skip = block.get("lock_skip") or []
+    skip = [skip] if isinstance(skip, str) else skip
+    if not isinstance(skip, list) or not all(isinstance(p, str) and p for p in skip):
+        raise ValueError("dataset.lock_skip is a list of globs of task files (relative to a task's directory)")
+    return skip
+
+
 def _write_ids(path: Path, ids: list[str]) -> None:
     path.write_text("".join(i + "\n" for i in ids))
 
@@ -754,6 +784,8 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
             return {k: patch.get(k) for k in ("hook", "sha256")} if isinstance(patch, dict) else patch
         if hook(locked) != hook(source):
             problems.append("the lock's patch is not the benchmark's")
+        if isinstance(previous, dict) and sorted(previous.get("skip") or []) != sorted(set(_lock_skip(block))):
+            problems.append("the lock's skip is not the benchmark's lock_skip")
         if problems and not force:
             raise ValueError(f"the tasks at {tasks} are not the ones {lock_path} locked (--force locks them anew): "
                              + "; ".join(problems[:10]))
@@ -766,7 +798,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
     if block.get("view"):
         view = load_callable(str(block["view"]), here)
         public_rows = [{"id": row["id"], **Task.from_row(row).with_view(view).row()} for row in public_rows]
-    lock = lock_of(tasks, source=source)
+    lock = lock_of(tasks, source=source, skip=_lock_skip(block))
     ids = [r["id"] for r in rows]
     parts = {"all": ids, "smoke": [r["id"] for r in smoke]}
     split_spec = block.get("split", "in_sample")
