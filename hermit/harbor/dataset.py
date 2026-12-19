@@ -294,8 +294,8 @@ def group_split(names: list[str], groups: dict, strata: dict | None, *, train: i
         for key in order:
             counts: dict[str, int] = {}
             for name in members[key]:
-                value = strata.get(name)
-                counts[str(value if value is not None else "")] = counts.get(str(value if value is not None else ""), 0) + 1
+                value = str(strata.get(name) if strata.get(name) is not None else "")
+                counts[value] = counts.get(value, 0) + 1
             top = min(counts, key=lambda v: (-counts[v], v))
             by_stratum.setdefault(top, []).append(key)
     total = len(names)

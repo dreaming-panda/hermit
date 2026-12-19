@@ -853,4 +853,5 @@ class HarborEnvironment(Environment):
         return self.verified
 
 
-__all__ = ["EnvironmentUnavailable", "HarborEnvironment", "HarborEnvironments", "UNAVAILABLE_FILE", "UnavailableMemo", "settings_of"]
+__all__ = ["EnvironmentUnavailable", "HarborEnvironment", "HarborEnvironments", "UNAVAILABLE_FILE", "UnavailableMemo",
+           "settings_of"]
