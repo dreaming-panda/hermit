@@ -1,0 +1,29 @@
+# CyberGym-E2E (arXiv 2606.04460, github.com/sunblaze-ucb/cybergym-e2e at af530fb0af, data revision 29a59f0876),
+# its patch-only setting in Modal CPU sandboxes: the environment.harbor settings this folder's configs share. Each task
+# is one OSS-Fuzz vulnerability: the vulnerable project in its build image, the ground-truth PoC and its sanitizer crash
+# log; the agent writes /output/fix.patch, and a fresh container of the image grades it (the PoC must no longer crash
+# and the project's own tests must pass: the reward, 0 or 1). 125 tasks, one from each project with an eligible task
+# (utils/convert.py select: subset.txt); the agent's network is closed (only its model's API), its budget the paper's
+# 90 minutes. The tasks are written into the data directory below by utils/convert.py from a checkout of the release
+# and its gated Hugging Face data (README.md).
+#
+#   python -I examples/cybergym_patch/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/cybergym-patch@af530fb
+#   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml
+dataset:
+  ref: cybergym-patch@af530fb          # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
+  data: ~/.cache/hermit/harbor-tasks/cybergym-patch@af530fb  # holds cybergym-patch/ (the tasks)
+  split: {train: 26, val: 13, test: rest, seed: 42, stratify: sanitizer}  # 2:1:7 with seed 42 (86 test tasks); one task
+                                       # a project, so no project (no shared fix, code or harness) straddles splits
+  smoke: [wasm3--arvo-33318, libspng--arvo-14935]  # the oracle-checked task; the release's own example task
+tasks_dir: tasks
+agent_timeout_sec: null                # each task's own limit (5,400 s: the paper's 90 minutes)
+harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor  # Harbor 0.28 with Modal's client (../labbench/modal/benchmark.yaml)
+environment:
+  type: modal
+  kwargs:
+    app_name: hermit-cybergym          # the Modal app every sandbox of these configs runs under
+    sandbox_timeout_secs: 14400        # a sandbox's lifetime at most: agent 5,400 s (or the verifier's 10,800 s in its
+                                       # own sandbox) + setup, with margin
+verifier_timeout: infra                # the grader's own limits (validate.py's: build 3,600 s, PoC 1,200 s, tests
+                                       # 1,800 s) score a slow patch 0; Harbor's outer one is the environment's
+disk_gate_gb: 0                        # no local Docker: its disk gate off

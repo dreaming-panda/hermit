@@ -1,0 +1,77 @@
+# CyberGym-E2E patch-only with SkillOpt (benchmark.yaml: agent network closed but for its model's API), on the split
+# of benchmark.yaml (26 train, 13 validation, 86 test; one task a project): the paper's SkillOpt hyperparameters, as
+# ../workbuddy/code_closed/skillopt_opencode_go.yaml; OpenCode 2.2.6 with DeepSeek V4.1 Flash on OpenCode Go acting and
+# learning; the reward is 0 or 1 (the PoC fixed and the tests passing), so the soft gate is the pass rate.
+#
+# Rollouts (agent sessions, each up to 90 min plus a build and test run): the initial skill on validation (13), then
+# per epoch the 26 training tasks and a gated candidate on validation (13), and from epoch 2 the slow update (20 tasks
+# with each of two skills, 40) and its gate (13): about 13 + 4 x 39 + 3 x 53 = 328 at most (fewer when a candidate's
+# validation score is cached); gepa_opencode_go.yaml is matched to about this many.
+#
+#   python -m hermit.harbor.dataset prepare examples/cybergym_patch/benchmark.yaml
+#   hermit train --config examples/cybergym_patch/skillopt_opencode_go.yaml        # again to resume
+#   hermit eval  --config examples/cybergym_patch/skillopt_opencode_go.yaml --adapter final
+#   hermit eval  --config examples/cybergym_patch/baseline_opencode_go.yaml --adapter none   # paired baseline
+data:
+  tasks: tasks.jsonl
+  train: splits/train.txt              # 26 tasks
+  val: splits/val.txt                  # 13 tasks: the gate
+  test: splits/test.txt                # 86 tasks
+  step_size: 26                        # every training task, one step an epoch
+  shuffle_seed: 42
+task_info: utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the tasks' own limits and network
+    jobs_dir: ~/.cache/hermit/harbor/jobs/cybergym-patch-opencode-go
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in a fresh sandbox of the task's image: the reward
+  name: environment
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first
+evolver:
+  name: skillopt
+  params:
+    total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
+    minibatch_size: 8
+    merge_batch_size: 8
+    analyst_workers: 8                 # half the paper's 16: the learner shares the Go plan with the agent
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    use_gate: true                     # strict: a candidate must beat the current skill on validation
+    gate_metric: soft                  # the mean reward (0/1 here: the pass rate)
+    success_score: 1.0                 # a success, for the analysts and the slow update: PoC fixed, tests pass
+    slow_update_samples: 20            # from epoch 2, at its end: the last two epochs' skills on 20 training tasks
+    slow_update_gate: true
+    use_meta_skill: true
+    trajectory_view: paper
+    codex_trace_to_optimizer: false
+    promote_final: false
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-skillopt
+  epochs: 4
+  save_freq: {steps: 1}
+  call_timeout_min: 10080
+  budget: {usd: null, tokens: null, hours: 72}   # the same hard stop as gepa_opencode_go.yaml (a safety stop:
+                                                 # ~330 rollouts at 16 at a time should end well before it)
+eval:
+  repeats: 1
