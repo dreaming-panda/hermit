@@ -1,0 +1,63 @@
+# LAB-Bench FigQA with GEPA in Modal CPU sandboxes: the setting of skillopt_opencode_go.yaml (36 train, 18 validation,
+# 127 test; OpenCode 2.2.6 with DeepSeek V4.1 Flash, medium effort, on an OpenCode Go subscription acting in each
+# question's Modal sandbox and learning in this machine's), with GEPA's defaults in place of SkillOpt: reflection
+# minibatches of 3, a child kept only if it beats its parent there, then scored on the 18 validation questions, the next
+# parent by Pareto selection over them; 4 epochs (48 steps). The final skill is GEPA's best on validation.
+#
+#   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
+#   python -m hermit.harbor.dataset prepare examples/labbench/modal/benchmark.yaml
+#   hermit train --config examples/labbench/modal/gepa_opencode_go.yaml        # again to resume
+#   hermit eval  --config examples/labbench/modal/gepa_opencode_go.yaml --adapter final
+data:
+  tasks: tasks.jsonl
+  train: splits/train.txt              # 36 tasks
+  val: splits/val.txt                  # 18 tasks: the gate
+  test: splits/test.txt                # 127 tasks
+  step_size: 3                         # GEPA's reflection minibatch (its default)
+  shuffle_seed: 42
+task_info: ../utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal, none here: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the task's entrypoint, no Docker disk gate
+    jobs_dir: ~/.cache/hermit/harbor/jobs/labbench-modal-opencode-go-gepa
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: the verifier's reward
+  name: environment
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first (`--adapter root`)
+evolver:
+  name: gepa
+  params:                              # GEPA's defaults (hermit/agent/evolver/methods/gepa/evolver.yaml), seeded
+    candidate_selection_strategy: pareto        # the next parent from the per-task validation leaders
+    acceptance_criterion: strict_improvement    # a child must beat its parent on the step's minibatch
+    skip_perfect_score: true                    # no reflection when the parent solved the whole minibatch
+    perfect_score: 1.0
+    trace_chars: 12000
+    trace_reasoning: true                       # GEPA's default: the DeepSeek agent's logged reasoning in the
+                                                # trajectories (never a Claude agent's: evolver.py claude_actor)
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox                   # a bubblewrap sandbox of its own: an empty workspace, opencode.ai only
+  timeout: 3600
+  plan_max_wait_s: null                # a call waits for the plan's window however long it holds
+sandbox:
+  enabled: true
+trainer:
+  run_name: modal-opencode-go-gepa
+  output_dir: runs
+  tree_dir: runs/trees/modal-opencode-go-gepa
+  epochs: 4
+  save_freq: {steps: 1}
+  call_timeout_min: 10080              # a week: a step's reflection and gate, and a wait for the plan's window
+  budget: {usd: null, tokens: null, hours: 24}   # a hard stop
+eval:
+  repeats: 1
