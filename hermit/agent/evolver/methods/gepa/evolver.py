@@ -53,7 +53,8 @@ def trajectory_text(record: dict, step_dir: Path, reasoning: bool = True) -> str
     else its log files. The system prompt (the instructions under test) and the first user message (the task) are
     left out: the reflection prompt shows both already. `reasoning`: a host stream's reasoning steps too (their last
     1,000 characters each), else none of them (as SkillOpt's trajectories, hermit's skillopt evolver: host_entries);
-    never a Claude agent's (claude_actor)."""
+    never a Claude agent's (claude_actor). Log files that are no host stream cannot be split into steps, so with
+    `reasoning` off, or for a Claude agent, a note stands in for them (they may hold the agent's reasoning)."""
     lines, task_seen = [], False
     for m in record.get("messages") or []:
         if m.get("role") == "system":
@@ -72,10 +73,14 @@ def trajectory_text(record: dict, step_dir: Path, reasoning: bool = True) -> str
     if not lines and record.get("trajectory"):
         root = step_dir / record["trajectory"]
         steps = trajectory.log_steps(root)
+        hide = not reasoning or claude_actor(record)
         if steps is not None:
-            if not reasoning or claude_actor(record):
+            if hide:
                 steps = [s for s in steps if s.kind != "reasoning"]
             return trajectory.text(steps, message=4000, reasoning=1000, command=1000, output=2000, other=1000)
+        if hide:                                         # raw logs may carry the agent's reasoning: none shown
+            return "[the agent's log files are left out: not a stream Hermit reads into steps, and they may hold " \
+                   "the agent's reasoning]"
         for f in sorted(p for p in root.rglob("*") if p.is_file()):
             lines.append(f.read_text(errors="replace"))
     return "\n".join(lines)

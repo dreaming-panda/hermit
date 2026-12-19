@@ -50,6 +50,7 @@ Keep validation separate from test; repeated validation selection is part of tra
 | `acceptance_criterion` | `strict_improvement` or `improvement_or_equal` / strict | Compares child and parent score sums on the current training minibatch; allowing equality can add tied candidates |
 | `skip_perfect_score`, `perfect_score` | Boolean and threshold / true, 1.0 | Skips reflection when every parent minibatch score reaches the threshold; set the threshold to match the judge's score scale |
 | `trace_chars` | Character limit / 12000 | Clips trajectory evidence supplied to reflection; reducing it can remove failure context |
+| `trace_reasoning` | Boolean / true | Includes the reasoning steps of the agent's trajectory (the last 1,000 characters of each) in the reflection; `false` keeps actions, outputs and messages only, as SkillOpt's trajectories do. Reasoning is never included when the acting agent is a Claude (Anthropic) model, and log files that cannot be read into steps are then left out as well |
 | `seed` | Integer / 0 | Seeds the method's parent-selection randomness; it does not make hosted model generations deterministic |
 
 ### When candidate execution happens

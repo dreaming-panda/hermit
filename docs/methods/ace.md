@@ -82,7 +82,11 @@ the playbook's size per step; `output/calls/` holds every prompt and reply.
 
 The authors' code is not called: it cannot be imported as a library (no build configuration; top-level modules named
 `utils`, `llm` and `logger` that pull in its API clients), so `evolver.py` and `playbook.py` port it function by
-function, each naming the upstream function it follows, with the prompts verbatim (the Generator's adapted).
+function, each naming the upstream function it follows, with the prompts verbatim but for two changes: the
+Generator's are adapted, and the JSON `reasoning` field of the Reflector's and the Curator's prompts is described as
+"your detailed analysis and calculations" instead of upstream's "your chain of thought / reasoning / thinking
+process, detailed analysis and calculations" (a request worded that way, for the model's own thinking process, is
+refused by some models; the keys and everything parsed are unchanged: `prompts.py`'s docstring).
 `prompt-only` was not used: it has no place for the playbook's sections and counters or a check that keeps them
 parseable. Every difference below is acceptable for the offline setting measured here; online ACE, not ported, is
 the one left open.

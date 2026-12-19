@@ -215,6 +215,27 @@ def test_gepa_trajectories_keep_reasoning_unless_told_or_the_agent_is_claude(tmp
         assert "[assistant] the answer" in text and "[file change]" in text
 
 
+@pytest.mark.parametrize("extra, reasoning, shown", [
+    ({"backend": "opencode", "model": "deepseek-v4.1-flash"}, True, True),
+    ({"backend": "opencode", "model": "deepseek-v4.1-flash"}, False, False),
+    ({"backend": "claude", "model": "haiku"}, True, False),
+    ({"backend": "opencode", "model": "anthropic/claude-haiku-5.5"}, True, False),
+])
+def test_gepa_raw_logs_follow_the_reasoning_guard(tmp_path, extra, reasoning, shown):
+    """Log files Hermit cannot read into steps (no host stream) are shown as they are only where reasoning may be:
+    never a Claude agent's, nor any with trace_reasoning off (a note stands in for them)."""
+    from hermit.agent.evolver.loader import find, load_class
+    import sys
+    module = sys.modules[load_class(find("gepa")).__module__]
+    log = tmp_path / "log"
+    log.mkdir()
+    (log / "agent.log").write_text('{"type": "thinking", "text": "SECRET_THOUGHT"}\nran the tests\n')
+    record = {"trajectory": "log", "pipeline_extra": extra}
+    text = module.trajectory_text(record, tmp_path, reasoning)
+    assert ("SECRET_THOUGHT" in text) is shown and ("ran the tests" in text) is shown
+    assert ("left out" in text) is not shown
+
+
 def test_run_agent_names_logs_of_training_tasks_only(tmp_path):
     config = make_run(tmp_path, "gepa", {})
     (tmp_path / "pipeline.py").write_text(PIPELINE.replace(
