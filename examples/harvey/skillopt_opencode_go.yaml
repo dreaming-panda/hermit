@@ -1,0 +1,73 @@
+# Harvey LAB with SkillOpt in Daytona CPU sandboxes, in the SkillOpt paper's protocol as
+# ../labbench/modal/skillopt_opencode_go.yaml (20 train, 10 validation, 70 test; 4 epochs, every training task each
+# epoch, reflection minibatches of 8, at most 4 edits a step decaying to 2, a strict validation gate on the mean reward,
+# from the second epoch the slow update and the meta skill), with OpenCode 2.2.6 and DeepSeek V4.1 Flash (medium effort)
+# on an OpenCode Go subscription as the acting agent and as the learner. The reward is the share of a task's rubric
+# criteria that pass; a rollout counts as a success when all pass (LAB's all-pass). The slow update samples 15 tasks.
+#
+#   export OPENCODE_API_KEY=...  DAYTONA_API_KEY=...  OPENROUTER_API_KEY=...
+#   python -m hermit.harbor.dataset prepare examples/harvey/benchmark.yaml
+#   hermit train --config examples/harvey/skillopt_opencode_go.yaml        # again to resume
+#   hermit eval  --config examples/harvey/skillopt_opencode_go.yaml --adapter final
+data:
+  tasks: tasks.jsonl
+  train: splits/train.txt              # 20 tasks
+  val: splits/val.txt                  # 10 tasks: the gate
+  test: splits/test.txt                # 70 tasks
+  step_size: 40                        # every training task, one step an epoch
+  shuffle_seed: 42
+task_info: utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Daytona sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Daytona: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Daytona: Harbor 0.28's venv, the tasks' own limits and network
+    jobs_dir: ~/.cache/hermit/harbor/jobs/harvey-lab-opencode-go
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: LAB's scorer, the reward
+  name: environment
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first
+evolver:
+  name: skillopt
+  params:
+    total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
+    minibatch_size: 8
+    merge_batch_size: 8
+    analyst_workers: 8                 # half the paper's 16: the learner shares the Go plan with the agent
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    use_gate: true                     # strict: a candidate must beat the current skill on validation
+    gate_metric: soft                  # the mean reward (the share of a task's criteria that pass)
+    success_score: 1.0                 # a success, for the analysts and the slow update: every criterion passes
+    slow_update_samples: 15            # from epoch 2, at its end: the last two epochs' skills on 15 training tasks
+    slow_update_gate: true
+    use_meta_skill: true
+    trajectory_view: paper
+    codex_trace_to_optimizer: false
+    promote_final: false
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-skillopt
+  epochs: 4
+  save_freq: {steps: 1}
+  call_timeout_min: 10080
+  budget: {usd: null, tokens: null, hours: null}
+eval:
+  repeats: 1

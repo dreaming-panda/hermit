@@ -1,0 +1,29 @@
+# Harvey's Legal Agent Benchmark (LAB, github.com/harveyai/harvey-labs, v1.4.0), 100 of its tasks in Daytona CPU
+# sandboxes: the environment.harbor settings this folder's configs share. Legal work products (memos, redlines, term
+# sheets, schedules: .docx and .xlsx) from a task's documents, each graded by LAB's own scorer against its rubric (a
+# median of 56 pass/fail criteria, one LLM-judge call each) with an open-weight judge on OpenRouter (utils/lab_grade.py;
+# LAB's own judges are Claude Sonnet 4.6 and GPT-5.5). The reward is the share of criteria that pass, LAB's
+# criterion-pass rate; LAB's all-pass score is beside it. Network: Daytona's tier 1-2 policy, which no sandbox may
+# change: its essential services (package registries, git hosts, model providers: OpenCode's and OpenRouter's APIs among
+# them); GitHub is among them, where LAB's rubrics are public, so a run's transcripts are checked for it (LAB's own
+# sandbox has no network; convert.py --allowlists gives each phase its own, where the provider allows it). A judge that
+# fails, or a verifier that runs out of time, is the trial's infrastructure, not a score. The tasks are written into the data directory below by
+# utils/convert.py from a checkout of LAB at v1.4.0 (subset.txt: 4 from each of 25 practice areas, one per workflow).
+#
+#   python examples/harvey/utils/convert.py convert --lab ~/.cache/hermit/harvey-labs --out ~/.cache/hermit/harbor-tasks/harvey-lab@1.4.0
+#   python -m hermit.harbor.dataset prepare examples/harvey/benchmark.yaml
+dataset:
+  ref: harvey-lab@1.4.0                # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
+  data: ~/.cache/hermit/harbor-tasks/harvey-lab@1.4.0  # holds harvey-lab/ (the tasks)
+  split: {train: 20, val: 10, test: rest, seed: 42, stratify: practice_area}  # 2:1:7 with seed 42 (70 test tasks)
+  smoke: [international-trade-sanctions--review-draft-voluntary-self, immigration--extract-penalty-calculations-from-fine-notice]  # .docx memo (30 criteria), .xlsx schedule (61)
+tasks_dir: tasks
+agent_timeout_sec: null                # each task's own limit (3,600 s)
+harbor: ~/.cache/hermit/harbor-venv-cloud/bin/harbor  # Harbor 0.28 with Daytona's and Modal's clients
+environment:
+  type: daytona
+  kwargs:
+    auto_snapshot: true                # one snapshot per task image, reused by the task's later trials
+    labels: {project: hermit-harvey}
+verifier_timeout: infra                # grading is LLM calls: one that runs out of time is the judge's, not the agent's
+disk_gate_gb: 0                        # no local Docker: its disk gate off
