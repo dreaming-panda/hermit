@@ -1,0 +1,720 @@
+"""SkillOptExploreEvolver: SkillOpt (methods/skillopt) whose step evidence is gathered and whose patch is written by an
+experimenting learner, an agentic CLI session with a harness for launching tasks.
+
+Everything but the step's reflection is SkillOpt's, unchanged: the step's rollouts (the Trainer's batch of data.step_size
+training tasks, the default batch), the patch format, the textual learning rate (rank_and_select keeps at most that many
+edits), the bounded edit application, check_spec, the validation gate (paired over the tasks scored for every skill
+compared), the slow update and meta skill at an epoch's end, finalize, the budgets. In place of SkillOpt's minibatch
+reflection and merge (SkillOptEvolver._proposal), each step runs one learner session (`backend`: OpenCode, Codex,
+Claude Code, Pi, ...) in a sandbox of its own whose working directory (/w) holds:
+
+  skill/<file>        the current skill (a copy: the skill changes only through edits.json)
+  train/              the training data, read-only: each training task's public row, instruction and environment
+                      files (hermit.trainer.probes.training_view; its tests only with expose_train_tests)
+  evidence/           the default batch's results as SkillOpt's reflection sees them (scores, judge feedback,
+                      trajectories), every earlier step's, the step buffer and meta skill, earlier steps' launches
+  task-info/          the task description, read-only
+  launches/           the trajectory of each run it launched
+  notes.md            its notes, kept across steps
+  edits.json          what it hands back: SkillOpt's patch {"edits": [{op, target, content}], "rationale"}
+
+It never sees a validation or test task, id or result beyond the gate's aggregate scores. Its tools (the harness) work
+over a task registry that persists across steps (state/skillopt.json's explore.registry, restored with the state on a
+resume; the tasks themselves in the run's registry/, hermit.trainer.probes):
+
+  list_tasks()                  the original training tasks and the registered ones, each version with its results
+  register_task(spec)           a task it wrote: a training task's environment (base_task), a new instruction, files,
+                                and its own check (the task's only verifier: its 0/1 is evidence only, never scored),
+                                with its rationale; checked before it is kept (the check parses; nothing of the base
+                                task's tests or solution); its id probe:<name>@v1
+  update_task(id, spec)         a new version (the older ones kept, for provenance, no longer launchable)
+  retire_task(id)               no longer launchable
+  launch(task_ids, skill)       original training ids and registry ids, at once, through the run's rollout machinery,
+                                with the current skill or its candidate (edits.json applied); at most
+                                `max_launches_per_step` launches a step (null: the step's batch size), both kinds
+                                counted, a launch whose environment failed (infra) given back
+  read_trajectory(handle), budget()
+
+The session is told, each step: review the registry and the results, register or update tasks that test specific
+hypotheses about the failures, decide which original and registered tasks to launch (within the cap), then write the
+edit.
+
+Its edits go through SkillOpt's update path as SkillOpt's merged patch would: ranked under the step's learning rate,
+applied, checked and gated on validation. A session that hands back no usable edit falls back to SkillOpt's own
+reflection on the default batch (`fallback_batch: true`), so a step never has less than SkillOpt's evidence and update.
+
+Records: output/launches.jsonl (every launch and its result), output/learner_report.md, the session's log
+(output/learner-<backend>.jsonl), tools.jsonl (every tool call), the run's registry/<task id>/ (every registered
+version: spec, provenance with its step, rationale and author session, and each run's record), and in the step's record
+(`explore` in state/skillopt.json's history, StepResult.extra `launches`) a summary: original and registered launches,
+their rewards, check failures, infra, the registry's changes.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import re
+import shutil
+import threading
+import time
+
+from hermit.agent.base import trajectory
+from hermit.agent.evolver.base import StepContext, StepResult
+from hermit.agent.evolver.methods.skillopt.evolver import (STOPPED, SkillOptEvolver, conversation, outcome,
+                                                           paper_view, task_text)
+from hermit.common import unscored_cause
+
+OPS = ("append", "insert_after", "replace", "delete")
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
+READ_LIMIT = 50_000
+HANDLE = re.compile(r"L[0-9]{1,5}")
+REGISTRY_ID = re.compile(r"probe:([a-z0-9][a-z0-9_-]{0,47})(?:@v([0-9]{1,4}))?")
+SPEC_KEYS = {"base_task", "name", "instruction", "check", "files", "rationale"}
+
+
+def claude_actor(record: dict) -> bool:
+    """Whether a Claude model acted in this run (its pipeline's backend and model): its reasoning never goes into a
+    learner's view (as GEPA's guard, methods/gepa)."""
+    extra = record.get("pipeline_extra") or record.get("actor") or {}
+    names = " ".join(str(extra.get(k) or "") for k in ("backend", "model")).lower()
+    return "claude" in names or "anthropic" in names
+
+
+def clip_middle(text: str, limit: int) -> str:
+    if limit <= 0 or len(text) <= limit:
+        return text
+    head = limit * 2 // 5
+    return text[:head] + f"\n[... {len(text) - limit} characters left out ...]\n" + text[-(limit - head):]
+
+
+def as_text(entries: list) -> str:
+    lines = []
+    for e in entries:
+        if not isinstance(e, dict):
+            lines.append(f"[agent] {e}")
+        elif e.get("type") == "tool_call":
+            lines += [f"[action] {e.get('cmd') or ''}", f"[obs] {e.get('obs') or ''}"]
+        elif e.get("role") == "trajectory":
+            lines.append(str(e.get("content") or ""))
+        else:
+            content = e.get("content")
+            if isinstance(content, list):
+                content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            lines.append(f"[{e.get('role', 'agent')}] {content or ''}")
+    return "\n".join(lines)
+
+
+def render(record: dict, base: Path, params: dict, claude: bool) -> str:
+    """A run as the learner reads it: SkillOpt's view of its trajectory (trajectory_view; reasoning left out, as
+    SkillOpt's analyst never sees it), its outcome last; a Claude actor's raw log files never (only its host stream's
+    steps or its messages)."""
+    root = base / record["trajectory"] if record.get("trajectory") else None
+    obs = int(params.get("obs_chars", 0))
+    raw_only = root is not None and not (root / "conversation.json").is_file() and not record.get("messages") \
+        and trajectory.log_steps(root) is None
+    try:
+        if raw_only and claude:
+            entries, user = [{"role": "assistant", "content": "[the run's log files are left out: a Claude model "
+                                                             "acted, and they may hold its reasoning]"}] \
+                + outcome(record), ""
+        else:
+            entries, _, user = conversation(record, base, obs)
+            if params.get("trajectory_view") == "paper":
+                entries, _, user = paper_view(entries, "", user)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        entries, user = [{"role": "assistant", "content": f"[the trajectory could not be read: {exc}]"}], ""
+    task = f"## Task\n{clip_middle(user, 3000)}\n\n" if user else ""
+    return task + "## Trajectory\n" + clip_middle(as_text(entries), int(params.get("evidence_chars") or 30000))
+
+
+def _safe(text: str) -> str:
+    from hermit.isolate import _safe as safe
+    return safe(text)
+
+
+class Harness:
+    """The learner's tools for one step, over the run's task registry (state/skillopt.json's explore.registry, the
+    tasks themselves in the run's registry/): list_tasks, register_task, update_task, retire_task, launch,
+    read_trajectory, budget."""
+
+    def __init__(self, evolver: "SkillOptExploreEvolver", ctx: StepContext, root: Path, training: dict, cap: int,
+                 skill: str, claude: bool, state: dict):
+        self.evolver, self.ctx, self.root = evolver, ctx, root
+        self.training, self.train = training, {t["id"] for t in training["tasks"]}
+        self.cap, self.used, self.refunded, self.count = cap, 0, 0, 0
+        self.skill, self.claude, self.state = skill, claude, state
+        self.registry: dict = state.setdefault("registry", {})
+        self.lock = threading.RLock()
+        self.handles = 0
+        self.calls: list[dict] = []
+        self.p = ctx.params
+        self.label = f"step_{ctx.progress.step:04d}"
+        self.author = f"{self.label} ({self.p.get('backend', 'opencode')} session)"
+
+    # ---------- the registry ----------
+    @staticmethod
+    def _ids(name: str, v: int) -> tuple[str, str]:
+        return f"probe:{name}@v{v}", f"probe-{name}-v{v}"
+
+    def _resolve(self, ident: str) -> tuple[str, dict, dict]:
+        """A registry id (probe:<name>@v<k>, or probe:<name> for its active version) -> (name, entry, version)."""
+        match = REGISTRY_ID.fullmatch(str(ident).strip())
+        if not match or match.group(1) not in self.registry:
+            raise LookupError(f"{ident!r} is no registered task (list_tasks names them)")
+        name = match.group(1)
+        entry = self.registry[name]
+        if entry.get("retired"):
+            raise LookupError(f"{ident!r} was retired")
+        v = int(match.group(2)) if match.group(2) else entry["active"]
+        if v != entry["active"]:
+            raise LookupError(f"{ident!r} was superseded by {self._ids(name, entry['active'])[0]}")
+        return name, entry, entry["versions"][v - 1]
+
+    def _write(self, name: str, v: int, spec: dict, why: str) -> dict:
+        rid, tid = self._ids(name, v)
+        provenance = {"registry_id": rid, "version": v, "step": self.ctx.progress.step,
+                      "epoch": self.ctx.progress.epoch, "author": self.author, "why": why}
+        self.ctx.tools["write_task"](spec=spec, task_id=tid, provenance=provenance)   # checked there, or ValueError
+        return {"v": v, "id": rid, "task_id": tid, "spec": spec, "results": [], **provenance,
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+
+    @staticmethod
+    def _spec(spec: dict) -> dict:
+        if not isinstance(spec, dict):
+            raise ValueError("spec: {base_task, name, instruction, check, files?, rationale}")
+        unknown = set(spec) - SPEC_KEYS
+        if unknown:
+            raise ValueError(f"unknown fields {sorted(unknown)}")
+        if not str(spec.get("rationale") or "").strip():
+            raise ValueError("a task needs its rationale: the hypothesis about a failure it tests, and why")
+        return {k: spec[k] for k in SPEC_KEYS if k in spec}
+
+    def register_task(self, spec: dict) -> dict:
+        spec = self._spec(spec)
+        name = str(spec.get("name") or "")
+        if not NAME.fullmatch(name):
+            raise ValueError(f"name {name!r}: lowercase letters, digits, '_' and '-', at most 48")
+        if str(spec.get("base_task")) not in self.train:
+            raise ValueError(f"base_task {spec.get('base_task')!r} is not a training task")
+        with self.lock:
+            entry = self.registry.get(name)
+            if entry is not None and not entry.get("retired"):
+                raise ValueError(f"{name!r} is registered already ({self._ids(name, entry['active'])[0]}): "
+                                 "update_task makes a new version of it")
+            v = len(entry["versions"]) + 1 if entry else 1
+            version = self._write(name, v, spec, "registered")
+            if entry is None:
+                entry = self.registry[name] = {"versions": []}
+            entry["versions"].append(version)
+            entry.update(active=v, retired=False)
+        return {"id": version["id"], "version": v, "base_task": spec["base_task"]}
+
+    def update_task(self, id: str, spec: dict) -> dict:
+        with self.lock:
+            name, entry, old = self._resolve(id)
+            given = self._spec({**{k: v for k, v in old["spec"].items() if k != "rationale"}, **(spec or {}),
+                                "name": name})
+            v = len(entry["versions"]) + 1
+            version = self._write(name, v, given, f"update of {old['id']}")
+            entry["versions"].append(version)
+            entry["active"] = v
+        return {"id": version["id"], "version": v, "replaces": old["id"]}
+
+    def retire_task(self, id: str, reason: str = "") -> dict:
+        with self.lock:
+            name, entry, version = self._resolve(id)
+            entry.update(retired=True, retired_at=self.ctx.progress.step, retired_why=str(reason)[:500])
+        return {"retired": name, "versions": len(entry["versions"])}
+
+    def list_tasks(self) -> dict:
+        seen = self.state.get("seen") or {}
+        original = [{**t, **({"last_batch_score": seen[t["id"]]} if t["id"] in seen else {})}
+                    for t in self.training["tasks"]]
+        registered, retired = [], []
+        for name, entry in sorted(self.registry.items()):
+            active = entry["versions"][entry["active"] - 1] if entry.get("active") else entry["versions"][-1]
+            row = {"id": active["id"], "name": name, "base_task": active["spec"]["base_task"],
+                   "rationale": str(active["spec"].get("rationale") or "")[:500],
+                   "instruction": clip_middle(str(active["spec"].get("instruction") or ""), 400),
+                   "versions": [{"id": v["id"], "step": v["step"], **_tally(v["results"])} for v in entry["versions"]]}
+            (retired if entry.get("retired") else registered).append(row)
+        return {"original": {"count": len(original), "view": "train/", "kind": self.training.get("kind"),
+                             "tasks": original},
+                "registered": registered, "retired": [{"id": r["id"], "name": r["name"]} for r in retired]}
+
+    def budget(self) -> dict:
+        run = self.ctx.tools.get("budget")
+        return {"launches_left": self.cap - self.used, "cap": self.cap, "used": self.used,
+                "given_back_infra": self.refunded, **({"run_budget": run().get("remaining")} if run else {})}
+
+    def read_trajectory(self, handle: str, offset: int = 0, limit: int = 20000) -> dict:
+        from hermit.sandbox import read_regular
+        handle = str(handle).strip()
+        rel = f"launches/{handle}.md" if HANDLE.fullmatch(handle) else handle.lstrip("/")
+        if rel.startswith("w/"):
+            rel = rel[2:]
+        if ".." in Path(rel).parts or not rel.startswith(("launches/", "evidence/")):
+            raise ValueError("a launch handle (L1, L2, ...) or a file under evidence/ or launches/")
+        text = read_regular(self.root / rel, limit=None)
+        if text is None:
+            raise ValueError(f"no trajectory {handle!r}")
+        offset, limit = max(0, int(offset)), max(1, min(int(limit), READ_LIMIT))
+        return {"handle": handle, "offset": offset, "total": len(text), "text": text[offset:offset + limit],
+                "more": offset + limit < len(text)}
+
+    # ---------- launching ----------
+    def launch(self, task_ids: list, skill: str = "current") -> dict:
+        if skill not in ("current", "candidate"):
+            raise ValueError("skill is current or candidate")
+        if not isinstance(task_ids, list) or not task_ids:
+            raise ValueError("task_ids: a non-empty list of training task ids and registry ids")
+        text = self.skill
+        if skill == "candidate":
+            patch, problems = self.evolver.read_edits(self.root)
+            if patch is None:
+                raise ValueError("no candidate: edits.json holds no usable edit" +
+                                 (f" ({'; '.join(problems[:3])})" if problems else ""))
+            from skillopt.optimizer.skill import apply_patch_with_report
+            text, _ = apply_patch_with_report(self.skill, patch)
+        answers: list[dict | None] = [None] * len(task_ids)
+        valid, seen = [], set()
+        for i, ident in enumerate(task_ids):
+            ident = str(ident)
+            try:
+                if ident in seen:
+                    raise LookupError(f"{ident!r} twice in one launch")
+                seen.add(ident)
+                if ident in self.train:
+                    valid.append((i, "original", ident, None))
+                elif ident.startswith("probe:"):
+                    with self.lock:
+                        name, entry, version = self._resolve(ident)
+                    valid.append((i, "registered", version["id"], version))
+                else:
+                    raise LookupError(f"{ident!r} is not a training task or a registered task (list_tasks)")
+            except LookupError as exc:
+                answers[i] = {"index": i, "id": ident, "status": "rejected", "reason": str(exc).strip("'\"")}
+        with self.lock:
+            room = max(0, self.cap - self.used)
+            taken, over = valid[:room], valid[room:]
+            self.used += len(taken)
+        for i, kind, ident, _ in over:
+            answers[i] = {"index": i, "id": ident, "kind": kind, "status": "rejected",
+                          "reason": f"over the step's launch cap ({self.cap}): budget() says what is left"}
+        if taken:
+            self._run(taken, text, skill, answers)
+        return {"results": answers, "launches_left": self.cap - self.used}
+
+    def _run(self, taken: list, text: str, skill: str, answers: list) -> None:
+        ctx, p = self.ctx, self.p
+        with self.lock:
+            self.count += 1
+            k = self.count
+        adapter = self.evolver._write(ctx.workspace.scratch / "launch_adapters" / f"call_{k:03d}", ctx,
+                                      {p.get("file", "ADAPTER.md"): text})
+        originals = [(i, ident) for i, kind, ident, _ in taken if kind == "original"]
+        registered = [(i, ident, version) for i, kind, ident, version in taken if kind == "registered"]
+        jobs, done = {}, {}
+        with ThreadPoolExecutor(max_workers=2) as pool:       # both kinds at once, each concurrent in the Trainer
+            if originals:
+                jobs["original"] = pool.submit(ctx.tools["run_agent"], task_ids=[t for _, t in originals],
+                                               adapter=str(adapter))
+            if registered:
+                jobs["registered"] = pool.submit(ctx.tools["run_written_tasks"],
+                                                 task_ids=[v["task_id"] for _, _, v in registered],
+                                                 adapter=str(adapter), label=self.label,
+                                                 check_timeout_s=float(p.get("check_timeout_s") or 300))
+            for key, job in jobs.items():
+                try:
+                    done[key] = job.result()
+                except Exception as exc:                      # noqa: BLE001 — told to the learner, given back
+                    from hermit.agent.base.interface import LoginFailed
+                    if isinstance(exc, LoginFailed):
+                        raise
+                    done[key] = exc
+        failed = {key: value for key, value in done.items() if isinstance(value, Exception)}
+        rows = {str(r["id"]): r for r in (done["original"].get("results") or [])} \
+            if originals and "original" not in failed else {}
+        for i, tid in originals:
+            row = rows.get(tid)
+            if row is None:
+                why = failed.get("original")
+                answer = {"status": "error", "reward": None,
+                          "feedback": f"{type(why).__name__}: {why}" if why else "no result came back"}
+                self._refund()
+            elif unscored_cause(row) is not None:
+                answer = {"status": "infra", "reward": None,
+                          "feedback": str((row.get("judge") or {}).get("feedback") or "")[-1500:]}
+                self._refund()
+            else:
+                answer = {"status": "ok" if row.get("status") == "ok" else "agent_error",
+                          "reward": float((row.get("judge") or {}).get("score") or 0.0),
+                          "feedback": str((row.get("judge") or {}).get("feedback") or row.get("error") or "")[-3000:]}
+            handle = self._keep({**row, "trajectory": row.get("log")}, f"training task {tid}", answer) \
+                if row is not None else None
+            answers[i] = {"index": i, "id": tid, "kind": "original", "probe": False, **answer,
+                          **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
+            self._log(skill, "original", {"task_id": tid}, answers[i])
+        results = {str(r.get("id")): r for r in (done["registered"].get("results") or [])} \
+            if registered and "registered" not in failed else {}
+        for i, rid, version in registered:
+            r = results.get(version["task_id"])
+            handle = None
+            if r is None:
+                why = failed.get("registered")
+                answer = {"status": "error", "reward": None,
+                          "feedback": f"{type(why).__name__}: {why}" if why else "no result came back"}
+                self._refund()
+            else:
+                answer = {"status": r.get("status"), "reward": r.get("reward"),
+                          "feedback": str(r.get("feedback") or "")[-3000:]}
+                if "record" not in r or r.get("status") in ("infra", "unavailable"):
+                    self._refund()                           # never ran, or its environment failed: given back
+                record = None
+                if r.get("record"):
+                    try:
+                        record = json.loads(Path(r["record"]).read_text())
+                    except (OSError, ValueError):
+                        record = None
+                if record is not None:
+                    handle = self._keep({**record, "trajectory": record.get("log")},
+                                        f"registered task {rid} (base {version['spec']['base_task']}): its check "
+                                        f"said {answer['status']}", answer)
+            answers[i] = {"index": i, "id": rid, "kind": "registered", "base_task": version["spec"]["base_task"],
+                          "probe": True, **answer,
+                          **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
+            with self.lock:
+                version["results"].append({"step": ctx.progress.step, "skill": skill, "status": answer["status"],
+                                           "reward": answer.get("reward"), **({"handle": handle} if handle else {})})
+            self._log(skill, "registered", {"id": rid, "task_id": version["task_id"],
+                                            "rationale": version["spec"].get("rationale")},
+                      {**answers[i], **({"record": r.get("record")} if r else {})})
+
+    def _refund(self) -> None:
+        with self.lock:
+            self.used -= 1
+            self.refunded += 1
+
+    def _keep(self, record: dict, title: str, answer: dict) -> str:
+        with self.lock:
+            self.handles += 1
+            handle = f"L{self.handles}"
+        text = render(record, Path("/"), self.p, self.claude or claude_actor(record))
+        head = f"# {handle}: {title}\n\nstatus: {answer.get('status')}; reward: {answer.get('reward')}\n" \
+               f"feedback:\n{answer.get('feedback') or ''}\n\n"
+        (self.root / "launches").mkdir(exist_ok=True)
+        (self.root / "launches" / f"{handle}.md").write_text(head + text)
+        return handle
+
+    def _log(self, skill: str, kind: str, entry: dict, answer: dict) -> None:
+        line = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "step": self.ctx.progress.step, "skill": skill,
+                "kind": kind, "task": entry, "result": answer}
+        with self.lock:
+            self.calls.append(line)
+            with open(self.ctx.workspace.output / "launches.jsonl", "a") as f:
+                f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
+
+    def summary(self) -> dict:
+        """The step's launches: original and registered, their rewards, check failures, infra; the registry's
+        changes."""
+        orig = [c["result"] for c in self.calls if c["kind"] == "original"]
+        mine = [c["result"] for c in self.calls if c["kind"] == "registered"]
+        step = self.ctx.progress.step
+        return {"cap": self.cap, "charged": self.used, "given_back_infra": self.refunded,
+                "original": {"launched": len(orig), **_tally(orig)},
+                "registered": {"launched": len(mine), **_tally(mine)},
+                "registry": {"registered": sorted(v["id"] for e in self.registry.values() for v in e["versions"]
+                                                  if v["step"] == step),
+                             "retired": sorted(n for n, e in self.registry.items() if e.get("retired_at") == step),
+                             "active": sum(1 for e in self.registry.values() if not e.get("retired"))},
+                "probes": [{"id": x.get("id"), "base_task": x.get("base_task"), "status": x.get("status"),
+                            "reward": x.get("reward")} for x in mine]}
+
+    def tools(self) -> list:
+        from hermit.agent.base.tool import Tool
+        obj = {"type": "object"}
+        out = [
+            Tool("list_tasks", "Every task you may launch: the original training tasks (ids, a title, metadata, the "
+                 "last default-batch score of each one seen; their data read-only under train/<dir>/) and the tasks "
+                 "registered in the run's registry (active and retired), each version with its launches' results "
+                 "(rewards, check_failed, infra).", self.list_tasks, source="run",
+                 input_schema={**obj, "additionalProperties": False}),
+            Tool("register_task", "Register a task you wrote to test a hypothesis about a failure: spec = {base_task "
+                 "(a training task: its environment), name, instruction, check (a script, the task's only verifier, "
+                 "run after the agent; it writes {\"reward\": 0 or 1, \"feedback\": ...} to $PROBE_REWARD), files? "
+                 "({path: text} put in the agent's working directory), rationale (the hypothesis and why)}. Checked "
+                 "first (the check parses; nothing of the base task's tests or solution). It stays registered "
+                 "across steps. Returns its id, probe:<name>@v1.", self.register_task, source="run",
+                 input_schema={**obj, "required": ["spec"], "additionalProperties": False,
+                               "properties": {"spec": obj}}),
+            Tool("update_task", "A new version of a registered task (its spec's fields you give over the current "
+                 "version's, with a rationale for the change); the older versions are kept, no longer launchable.",
+                 self.update_task, source="run",
+                 input_schema={**obj, "required": ["id", "spec"], "additionalProperties": False,
+                               "properties": {"id": {"type": "string"}, "spec": obj}}),
+            Tool("retire_task", "Retire a registered task: it is no longer launchable (its results stay listed).",
+                 self.retire_task, source="run",
+                 input_schema={**obj, "required": ["id"], "additionalProperties": False,
+                               "properties": {"id": {"type": "string"}, "reason": {"type": "string"}}}),
+            Tool("launch", "Run tasks now, concurrently, with the current skill or your candidate (edits.json "
+                 "applied): original training tasks by id (their real verifier's reward) and registered tasks by "
+                 "registry id (your check's 0/1, flagged probe: evidence for you, never a score; check_failed when "
+                 "your check crashed or wrote no reward). Each launch counts against the step's cap, both kinds; "
+                 "one whose environment failed (infra) is given back. Returns status, reward, feedback and a handle "
+                 "to its trajectory (launches/<handle>.md).", self.launch, source="run",
+                 input_schema={**obj, "required": ["task_ids"], "additionalProperties": False,
+                               "properties": {"task_ids": {"type": "array", "items": {"type": "string"}},
+                                              "skill": {"type": "string", "enum": ["current", "candidate"]}}}),
+            Tool("read_trajectory", "Read a launched run's trajectory by its handle (L1, ...), or a file under "
+                 "evidence/, a slice at a time (offset, limit at most 50,000 characters).", self.read_trajectory,
+                 source="run", input_schema={**obj, "required": ["handle"], "additionalProperties": False,
+                                             "properties": {"handle": {"type": "string"},
+                                                            "offset": {"type": "integer"},
+                                                            "limit": {"type": "integer"}}}),
+            Tool("budget", "Launches left this step (and the cap), and the run's remaining budget.", self.budget,
+                 source="run", input_schema={**obj, "additionalProperties": False}),
+        ]
+        log = getattr(self.ctx.tools.get("check_spec"), "log_path", None)
+        for tool in out:
+            tool.log_path = log
+            tool.cancel = self.ctx.cancel
+        return out
+
+
+def _tally(results: list) -> dict:
+    return {"launches": len(results),
+            "rewards": [r["reward"] for r in results if r.get("status") in ("ok", "agent_error")
+                        and r.get("reward") is not None],
+            "check_failed": sum(1 for r in results if r.get("status") == "check_failed"),
+            "infra": sum(1 for r in results if r.get("status") in ("infra", "unavailable")),
+            "error": sum(1 for r in results if r.get("status") == "error")}
+
+
+class SkillOptExploreEvolver(SkillOptEvolver):
+    writes_tasks = True              # the Trainer gives it training_tasks and run_written_tasks (hermit.trainer.probes)
+
+    def step(self, ctx: StepContext) -> StepResult:
+        self._usage, self._summary = [], None
+        result = super().step(ctx)
+        result.usage = [*result.usage, *self._usage]       # the learner session's, besides SkillOpt's metered calls
+        if self._summary is not None:
+            result.extra = {**(result.extra or {}), "launches": self._summary}
+        return result
+
+    def _proposal(self, ctx, st: dict, skill: str, records: list, results: list, meta: str, rec: dict):
+        p = ctx.params
+        state = st.setdefault("explore", {"steps": [], "seen": {}, "claude": False})
+        try:
+            patch, summary = self._explore(ctx, st, skill, records, meta, rec)
+        except Exception as exc:                                # noqa: BLE001 — the session's failure, recorded
+            from hermit.agent.base.interface import LoginFailed
+            if isinstance(exc, LoginFailed):
+                raise
+            patch, summary = None, {"error": f"{type(exc).__name__}: {exc}"[:600]}
+        self._summary = summary
+        rec["explore"] = summary
+        state["steps"].append({"step": ctx.progress.step, "epoch": ctx.progress.epoch, **summary})
+        if ctx.cancel is not None and ctx.cancel.is_set():
+            rec["proposal"] = "stopped"
+            return STOPPED
+        if patch is not None:
+            rec["proposal"] = "learner"
+            return patch
+        if p.get("fallback_batch", True):
+            rec["proposal"] = "fallback_skillopt"            # SkillOpt's own reflection on the default batch
+            return super()._proposal(ctx, st, skill, records, results, meta, rec)
+        rec["proposal"] = "none"
+        return None
+
+    # ---------- the session ----------
+    def _explore(self, ctx, st: dict, skill: str, records: list, meta: str, rec: dict) -> tuple[dict | None, dict]:
+        from hermit.sandbox import read_regular
+        p = ctx.params
+        state = st["explore"]
+        name = p.get("file", "ADAPTER.md")
+        root = ctx.workspace.scratch / "explore"
+        if root.exists():
+            shutil.rmtree(root)
+        for sub in ("skill", "evidence", "launches", "train", "task-info"):
+            (root / sub).mkdir(parents=True)
+        (root / "skill" / Path(name).name).write_text(skill)
+        notes = ctx.workspace.state / "explore_notes.md"
+        if notes.is_file():
+            shutil.copyfile(notes, root / "notes.md")
+        training = ctx.tools["training_tasks"](tests=bool(p.get("expose_train_tests", False)))
+        current = ctx.workspace.learning_material / "current"
+        batch = len(list((current / "tasks").glob("*.json"))) if (current / "tasks").is_dir() else len(records)
+        cap = int(p["max_launches_per_step"]) if p.get("max_launches_per_step") is not None else batch
+        state["claude"] = bool(state.get("claude")) or any(claude_actor(r) for r in records)
+        for r in records:
+            state["seen"][str(r["id"])] = float(r["judge"]["score"])
+        self._evidence(ctx, st, root, records, meta, state["claude"])
+        harness = Harness(self, ctx, root, training, cap, skill, state["claude"], state)
+        prompt = self._prompt(ctx, st, root, harness, len(training["tasks"]), training.get("kind"))
+        (ctx.workspace.output / "learner_prompt.md").write_text(prompt)
+        result = self._session(ctx, root, prompt, harness.tools(), Path(training["view"]))
+        self._usage += list(result.usage or [])
+        said = read_regular(root / "report.md", limit=200_000)
+        if said:
+            (ctx.workspace.output / "learner_report.md").write_text(said)
+        kept = read_regular(root / "notes.md", limit=200_000)
+        if kept is not None:
+            notes.write_text(kept)
+        patch, problems = self.read_edits(root)
+        summary = {**harness.summary(), "session": {"exit_code": result.exit_code,
+                                                     "failed": bool(result.extra.get("failed")),
+                                                     "timed_out": bool(getattr(result, "timed_out", False))},
+                   "edits": len(patch["edits"]) if patch else 0, **({"edit_problems": problems[:10]} if problems else {})}
+        if patch is not None:
+            (ctx.workspace.output / "learner_edits.json").write_text(json.dumps(patch, ensure_ascii=False, indent=1))
+        return patch, summary
+
+    def _session(self, ctx, root: Path, prompt: str, tools: list, view: Path):
+        """One learner CLI session in its own view of the run's sandbox: /w is `root` (writable), /w/train the
+        training view and /w/task-info the task description (read-only, bound at /train and /task-info); nothing
+        else of the run (no validation, no state, no material, no logs)."""
+        from hermit.agent.base.interface import LoginFailed
+        from hermit.agent.evolver.agent import AgentEvolver
+        from hermit.environment import placed
+        p = ctx.params
+        backend = p.get("backend", "opencode")
+        if not isinstance(p.get("web_search"), bool):
+            raise ValueError("evolver.params.web_search must be set, true or false")
+        settings = AgentEvolver.settings(self, ctx, backend)
+        settings.update(log=ctx.workspace.output / f"learner-{backend}.jsonl",
+                        timeout_s=float(p["session_timeout_s"]) if p.get("session_timeout_s") else None)
+        box = None
+        if ctx.sandbox is not None and ctx.sandbox.confines():
+            # The read-only folders are bound beside /w and linked from it: a bind inside /w would be covered by the
+            # session's own writable bind of its workspace.
+            from hermit.sandbox import Bind
+            for name in ("train", "task-info"):
+                (root / name).rmdir()
+                (root / name).symlink_to(f"/{name}")
+            box = ctx.sandbox.view(binds=[Bind(root, "/w", True), Bind(view, "/train"),
+                                          Bind(ctx.workspace.task_info, "/task-info")],
+                                   layout=(root, "/w"), framework=False)
+            environment = placed(root, box)
+        else:                                  # nothing confines the session (the run's sandbox off): copies
+            shutil.copytree(view, root / "train", dirs_exist_ok=True)
+            if ctx.workspace.task_info.is_dir():
+                shutil.copytree(ctx.workspace.task_info, root / "task-info", dirs_exist_ok=True)
+            environment = placed(root, ctx.sandbox)
+        try:
+            result = self._cli(backend, settings, prompt, environment, tools)
+        finally:
+            if box is not None:
+                box.close()
+        if result.extra.get("login_failed"):
+            raise LoginFailed(f"learner {backend}: {result.extra.get('failure')}")
+        return result
+
+    @staticmethod
+    def _cli(backend: str, settings: dict, prompt: str, environment, tools: list):
+        """The learner's CLI (a Base Agent, hermit.agent.base) run once with the harness as its MCP tools."""
+        from hermit.agent.base.interface import make
+        return make(backend, settings).run(prompt, environment=environment, tools=tools)
+
+    @staticmethod
+    def read_edits(root: Path) -> tuple[dict | None, list[str]]:
+        """edits.json as SkillOpt's patch ({"edits": [...], "reasoning": ...}): its usable edits (op one of append,
+        insert_after, replace, delete; content text; target text, required but for append), and what was wrong."""
+        from hermit.sandbox import read_regular
+        text = read_regular(root / "edits.json", limit=2_000_000)
+        if text is None:
+            return None, ["no edits.json"]
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            return None, [f"edits.json is no JSON: {exc}"]
+        items = data.get("edits") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return None, ["edits.json holds no list of edits"]
+        edits, problems = [], []
+        for i, e in enumerate(items):
+            if not isinstance(e, dict):
+                problems.append(f"edit {i}: not an object")
+                continue
+            op, content, target = e.get("op"), e.get("content", ""), e.get("target", "")
+            if op not in OPS:
+                problems.append(f"edit {i}: op {op!r} (append, insert_after, replace or delete)")
+            elif not isinstance(content, str) or not isinstance(target, str):
+                problems.append(f"edit {i}: content and target are text")
+            elif op in ("replace", "delete", "insert_after") and not target.strip():
+                problems.append(f"edit {i}: {op} needs a target (text of the current skill)")
+            elif op != "delete" and not content.strip():
+                problems.append(f"edit {i}: no content")
+            else:
+                edits.append({"op": op, "target": target, "content": content,
+                              **{k: e[k] for k in ("rationale", "evidence") if isinstance(e.get(k), str)}})
+        if not edits:
+            return None, problems or ["no edit"]
+        reasoning = str(data.get("rationale") or data.get("reasoning") or "") if isinstance(data, dict) else ""
+        return {"reasoning": reasoning, "edits": edits}, problems
+
+    # ---------- what the learner reads ----------
+    def _evidence(self, ctx, st: dict, root: Path, records: list, meta: str, claude: bool) -> None:
+        """evidence/: this step's default batch (batch/), every earlier step's (step_NNNN/), each run rendered as
+        SkillOpt's reflection reads it; context.md (SkillOpt's step buffer, the meta skill); history.json (each earlier
+        step's gate outcome and launches; validation only as the gate's aggregate scores)."""
+        from skillopt.engine.trainer import _format_step_buffer
+        p = ctx.params
+        ev = root / "evidence"
+        material = ctx.workspace.learning_material
+        current = (material / "current").resolve() if (material / "current").exists() else None
+        steps = sorted(d for d in material.glob("step_*") if d.is_dir() and (d / "tasks").is_dir())
+        for d in steps:
+            here = d.resolve() == current
+            out = ev / ("batch" if here else d.name)
+            out.mkdir(exist_ok=True)
+            rows = []
+            for f in sorted((d / "tasks").glob("*.json")):
+                r = json.loads(f.read_text())
+                if unscored_cause(r) is not None:
+                    rows.append({"id": r["id"], "unscored": unscored_cause(r)})
+                    continue
+                judge = r.get("judge") or {}
+                success = float(p.get("success_score", 1.0))
+                rows.append({"id": r["id"], "score": judge.get("score"),
+                             "hard": int(float(judge.get("score") or 0) >= success),
+                             "feedback": str(judge.get("feedback") or "")[:800], "file": f"{_safe(r['id'])}.md"})
+                head = (f"# {r['id']} (step {d.name[5:].lstrip('0') or 0})\n\nscore: {judge.get('score')}\n"
+                        f"judge feedback:\n{judge.get('feedback') or ''}\n\ntask: "
+                        f"{clip_middle(task_text(r.get('input') or {}), 3000)}\n\n")
+                (out / f"{_safe(r['id'])}.md").write_text(head + render(r, d, p, claude or claude_actor(r)))
+            (out / "summary.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
+        (ev / "context.md").write_text(
+            "# What SkillOpt's reflection is also given\n\n## Earlier steps of this epoch (step buffer)\n\n"
+            + (_format_step_buffer(st["buffer"]) or "(none)") + "\n\n## Meta skill (from the last epoch)\n\n"
+            + (meta or "(none)") + "\n")
+        keep = ("step", "epoch", "action", "proposal", "rollout_hard", "selection_hard", "current_score",
+                "best_score", "best_step", "slow_update")
+        launches = {s["step"]: {k: v for k, v in s.items() if k not in ("step", "epoch")}
+                    for s in st["explore"]["steps"]}
+        history = [{**{k: h[k] for k in keep if k in h}, **({"launches": launches[h["step"]]}
+                                                             if h.get("step") in launches else {})}
+                   for h in st["history"]]
+        (ev / "history.json").write_text(json.dumps(history, ensure_ascii=False, indent=1, default=str))
+
+    def _prompt(self, ctx, st: dict, root: Path, harness: Harness, n_train: int, kind: str | None) -> str:
+        from skillopt.optimizer.scheduler import build_scheduler
+        p = ctx.params
+        total = int(p.get("total_steps") or 0)
+        lr = build_scheduler(mode=p["lr_scheduler"] if total else "constant", max_lr=int(p["learning_rate"]),
+                             min_lr=int(p["min_learning_rate"]), total_steps=max(total, 1)).get_lr(st["lr_steps"] + 1)
+        values = {"step": ctx.progress.step, "epoch": ctx.progress.epoch,
+                  "epoch_end": " (the last of its epoch)" if ctx.progress.is_epoch_end else "",
+                  "skill": f"skill/{Path(p.get('file', 'ADAPTER.md')).name}", "cap": harness.cap,
+                  "edit_budget": lr, "n_train": n_train,
+                  "kind": ("tasks in their own environments (Harbor task directories): a written task's check runs "
+                           "inside the task's environment after the agent, like its tests; `files` are put in the "
+                           "agent's working directory")
+                  if kind == "environment" else
+                  ("tasks given as text (rows): a written task's instruction replaces the task's question; its check "
+                   "reads the agent's final answer from the file $PROBE_OUTPUT (and $PROBE_WORKSPACE, the agent's "
+                   "working directory, when there is one); `files` are not available")}
+        text = (Path(self.directory) / p.get("prompt", "EXPLORE.md")).read_text()
+        for key, value in values.items():
+            text = text.replace("{" + key + "}", str(value))
+        return text

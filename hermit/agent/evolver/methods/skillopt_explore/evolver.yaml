@@ -1,0 +1,53 @@
+description: >-
+  SkillOpt whose step evidence is gathered and whose patch is written by an experimenting learner, an
+  agentic CLI session that sees the training data and the step's results, keeps a registry of tasks it writes (a training
+  task's environment, a new instruction, its own check: evidence only, never scored) and launches original and
+  registered tasks within a per-step cap before it proposes the edit; SkillOpt's update path, validation gate, slow
+  update and finalize unchanged. Uses the run's `llm` (ranking, slow update, meta skill, fallback) and run_agent.
+class: hermit.agent.evolver.methods.skillopt_explore.evolver:SkillOptExploreEvolver
+needs: [validation_data, llm]   # llm: SkillOpt's own calls; the learner session is `backend` below
+params:
+  # the learner session (as the opencode / codex Evolvers: hermit.agent.evolver.agent)
+  backend: opencode           # codex, claude, pi, opencode, dsh or hermes
+  model: null                 # the learner's model (a <backend>/<model> reference, or the login's model name)
+  login: null                 # e.g. opencode-go: the user's subscription
+  effort: null                # the CLI's reasoning effort
+  args: []
+  home: []                    # files of the CLI's own home copied into the run's agent home
+  price: null                 # USD per million tokens {input, cached_input, output}; null: the backend's
+  web_search: false           # set explicitly: true or false
+  prompt: EXPLORE.md          # the step's prompt (placeholders filled per step)
+  session_timeout_s: 3600     # one session's time; null: the Trainer's call_timeout_min only
+  # the harness
+  max_launches_per_step: null # launches a step, original and registered together; null: the step's batch size
+  fallback_batch: true        # no usable edit from the session: SkillOpt's own reflection on the step's batch
+  expose_train_tests: false   # true: train/ also holds each training task's tests/
+  evidence_chars: 30000       # characters of each trajectory the learner reads (its middle left out)
+  check_timeout_s: 300        # a written task's check on a local task set (a Harbor task's: its verifier timeout)
+  # SkillOpt's own (methods/skillopt/evolver.yaml): minibatch_size, merge_batch_size, analyst_workers and failure_only
+  # are its reflection's, used only by the fallback
+  file: ADAPTER.md            # the skill document
+  minibatch_size: 8           # rollouts per reflection call
+  merge_batch_size: 8         # patches per merge call
+  analyst_workers: 16         # parallel model calls
+  failure_only: false         # reflect on failures only
+  learning_rate: 4            # most edits per step
+  min_learning_rate: 2
+  lr_scheduler: cosine        # constant, linear or cosine
+  total_steps: null           # steps in the run, for linear or cosine decay; null: constant learning rate
+  use_gate: true              # keep an update only if the validation score improves
+  gate_metric: hard           # hard, soft or mixed
+  gate_mixed_weight: 0.5
+  success_score: 1.0          # a run scoring at least this counts as solved
+  use_slow_update: true       # with the meta skill, at an epoch's last step: allow for it in trainer.call_timeout_min
+  slow_update_samples: 20     # training tasks run with both epochs' skills
+  slow_update_gate: false     # true: the slow update passes the validation gate too (the paper's protocol)
+  use_meta_skill: true
+  prompt_env: ""              # officeqa: SkillOpt's OfficeQA analyst prompts; empty: its generic prompts
+  obs_chars: 0                # characters of each tool result shown to the analyst; 0: all, as in SkillOpt
+  trajectory_view: full       # paper: clip trajectories and prompts as SkillOpt did for the paper (v0.1.0)
+  codex_trace_to_optimizer: true   # show the analyst a run's Codex trace summary (SkillOpt's Codex harness)
+  promote_final: true         # score the final skill on validation and keep it if it beats the best
+  max_tokens: null            # null: SkillOpt's own limit for each call
+  temperature: null           # null: the endpoint's default
+  seed: 42

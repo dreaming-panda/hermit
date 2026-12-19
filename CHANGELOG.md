@@ -157,6 +157,16 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- `skillopt_explore`: SkillOpt whose step reflection is an experimenting learner, an agentic CLI session (OpenCode,
+  Codex, Claude Code, Pi, ...) that reads the training data (never validation or test) and the step's results, keeps a
+  registry of tasks it writes (a training task's environment, a new instruction, its own check as the only verifier;
+  versioned, persisted across steps and resumes) and launches original and registered tasks within a per-step cap
+  before it writes SkillOpt's patch; SkillOpt's update path, gate, slow update and finalize unchanged, and SkillOpt's
+  own reflection when the session hands back no edit. A written task's check result is evidence only, never scored.
+  The Trainer gives an Evolver that sets `writes_tasks = True` the tools `training_tasks`, `write_task` and
+  `run_written_tasks` (hermit/trainer/probes.py). Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
+  `examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml`.
+
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format
   error, a verifier's `environment_failed` beside no reward, as a grader writes when the unpatched tree fails too;
   never a transient cause: rate limits, timeouts, connection resets, 5xx, DNS, quotas, capacity) is run again once

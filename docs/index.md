@@ -73,6 +73,7 @@ methods/prompt-only
 methods/agent
 methods/gepa
 methods/skillopt
+methods/skillopt_explore
 methods/mwm
 methods/harness2
 methods/continual_harness
