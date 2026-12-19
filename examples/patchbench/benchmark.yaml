@@ -13,7 +13,7 @@
 # The subset (utils/convert.py select): the 11 projects with the longest builds left out (FFmpeg, Skia, PHP, GDAL,
 # Wireshark, ...), images over 4 GB, the projects whose unit tests need the network at run time (OpenSC, wasm3,
 # librawspeed, gpac, wolfMQTT, fluent-bit; four others' packages are installed at build time), 32-bit (i386) tasks
-# (Modal's gVisor runs no 32-bit program) and three tasks Harbor's oracle could not solve on Modal (ORACLE_EXCLUDED);
+# (Modal's gVisor runs no 32-bit program) and four tasks Harbor's oracle could not solve on Modal (ORACLE_EXCLUDED);
 # one task of each twin group (the same base commit, transplant commit or changed lines: one vulnerability reached
 # twice), at most 8 a project (15 projects, 73 tasks: no more are eligible). So no two tasks share a fix, and the
 # split below (stratified by CWE) keeps every group whole; projects are shared between splits, as in the paper.
@@ -22,7 +22,7 @@
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
 dataset:
   ref: patchbench-subset@1.0           # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
-  data: ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0  # holds patchbench/ (the 85 tasks of subset.txt)
+  data: ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0  # holds patchbench-subset/ (the 73 tasks of subset.txt)
   split: {train: 20, val: 10, test: rest, seed: 42, stratify: cwe}  # ~2:1:6 with seed 42 (43 test tasks)
   smoke: [hunspell-58553, harfbuzz-10881]  # small images (0.7, 1.0 GB); checked with Harbor's oracle (utils/oracle.py)
 tasks_dir: tasks                       # the task directories (prepare's link)

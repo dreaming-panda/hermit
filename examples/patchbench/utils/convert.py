@@ -98,7 +98,7 @@ NO_OFFLINE_TESTS = {"opensc", "wasm3", "librawspeed",      # clone, download at 
 EXCLUDED_ARCH = {"i386"}           # Modal's gVisor runs no 32-bit x86 program (arch.json, from each image's vulpatch)
 # Tasks Harbor's oracle (the reference patch) did not solve on Modal (2026-12-17), for a cause no conversion fixes
 ORACLE_EXCLUDED = {
-    "20810", "21464",              # open62541: client_async_connect hangs with no network (unit tests time out)
+    "20061", "20810", "21464",     # open62541: client_async_connect hangs with no network (unit tests time out)
     "25014",                       # libxml2: Modal's image build failed (log not available); 74,525 benign inputs
 }
 MAX_IMAGE_GB, PER_PROJECT, SEED = 4.0, 8, 42

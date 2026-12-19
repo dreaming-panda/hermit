@@ -9,7 +9,7 @@ yara-11753
 harfbuzz-12241
 libxml2-12419
 matio-17228
-open62541-20061
+open62541-20062
 harfbuzz-21026
 ndpi-23046
 libxml2-23120

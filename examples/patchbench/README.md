@@ -48,12 +48,14 @@ longest builds out (FFmpeg, Skia, PHP, GDAL, Wireshark, libjxl, Arrow, RDKit, Se
 over 4 GB, the projects whose unit tests need the network at run time (OpenSC clones cmocka, wasm3 downloads its spec
 tests, librawspeed googletest, gpac its test media, wolfMQTT a public broker, fluent-bit an IPv6 loopback), the 27
 32-bit (i386) tasks (`arch.json`, read from each image's `vulpatch`: Modal's gVisor runs no 32-bit program: builds
-fail, fuzz targets give "Exec format error"), and `ORACLE_EXCLUDED` (open62541-20810/21464: a client test hangs
+fail, fuzz targets give "Exec format error"), and `ORACLE_EXCLUDED` (open62541-20061/20810/21464: a client test hangs
 offline; libxml2-25014: Modal's image build failed); one task of each twin group (the same base commit, the same
 transplant commit, or the same changed lines context aside: 33 groups of 2-8 tasks in the 213), at most 8 a project.
 73 tasks in 15 projects (no more are eligible), 91 GB of images. Each task is its own group, so prepare's split
 (stratified by CWE) keeps groups whole; projects are shared between splits, as in the paper. Harbor's oracle solved
-64 of the first 85-task pick on Modal (2026-12-17); every task it failed is out or fixed (see below).
+64 of the first 85-task pick on Modal (2026-12-17); every task it failed is out or fixed (see below). Its run on
+this subset found open62541-20061's unit tests hanging offline as well (the reference patch: `unittest_missing` 3):
+out, and open62541-20062 (its twin group's other eligible task) in its place, so the split moved (2026-12-19).
 
 ## A task
 
