@@ -1,0 +1,35 @@
+# LiveMath, the baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium
+# effort) and no adapter, on the 125 test questions, once each (../skillopt/run_opencode_go.yaml's setting).
+#
+#   export OPENCODE_API_KEY=...
+#   python examples/livemath/utils/benchmark/prepare.py
+#   hermit eval --config examples/livemath/baseline/opencode_go.yaml --adapter none \
+#       data.test=../utils/benchmark/splits/smoke_test.txt trainer.run_name=opencode-go-smoke   # two questions first
+#   hermit eval --config examples/livemath/baseline/opencode_go.yaml --adapter none
+data:
+  tasks: ../utils/benchmark/tasks.jsonl
+  train: ../utils/benchmark/splits/smoke_train.txt   # placeholder: hermit eval trains nothing
+  test: ../utils/benchmark/splits/test.txt           # 125 questions
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: opencode
+  concurrency: 8
+  params:
+    prompt: ../utils/prompt.md
+    prepare: ../utils/agent/task.py:prepare
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}
+  opencode: {web_search: false, timeout_s: 900}  # as ../skillopt/run_opencode_go.yaml
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0                        # placeholder
+evolver: {name: eval-only}                       # placeholder: hermit train refuses this config
+environment:
+  network: no-network
+  read: [../utils/agent, ../utils/prompt.md]
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-baseline
+  output_dir: runs
+eval:
+  repeats: 1
