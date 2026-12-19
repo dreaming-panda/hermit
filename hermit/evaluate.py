@@ -60,6 +60,10 @@ def evaluate(config: Config, adapter: str, *, log=print) -> dict:
             # the run's tasks whose environment failed deterministically (its training's too): skipped, kept
             from hermit.environment.harbor import UNAVAILABLE_FILE
             environments.keep_memo(run_dir / UNAVAILABLE_FILE)
+            try:                         # unavailable up front, or refused before any session when data is missing
+                environments.preflight(tests)
+            except ValueError as exc:
+                raise SystemExit(f"eval refuses to start: {exc}") from None
         if environments is not None:     # the sign-in, before any result is replaced or a trial starts (the runner's)
             problems = sign_in_problems(d)
             if problems:
@@ -115,6 +119,10 @@ def evaluate(config: Config, adapter: str, *, log=print) -> dict:
                "cost_usd": spent["usd"]["rollout"] if not spent["unknown_cost_calls"] else None,
                "unknown_cost_tasks": spent["unknown_cost_calls"], "errors": errors, "wall_s": round(time.time() - t0, 1)}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    shown = lambda v: "-" if v is None else f"{v:.3f}"         # noqa: E731
+    log(f"eval {label}: mean score {shown(summary['mean_score'])} over {summary['scored']} scored run(s); "
+        f"{shown(summary['mean_all'])} with the {unscored} unscored run(s) as 0 ({len(unavailable)} task(s) "
+        f"unavailable); errors {errors}")
     if adapter == "final":
         _update_card(Tree(tree_dir), run_name, run_dir, summary)
     return summary
@@ -131,14 +139,8 @@ def _update_card(tree: Tree, run_name: str, run_dir: Path, summary: dict) -> Non
     text = card.read_text()
     head, _, rest = text.partition("## Evaluation")
     tail = rest.partition("\nWhere it has not been tested")[2]
-    figure = lambda v: "-" if v is None else f"{v:.3f}"         # noqa: E731 — no run scored: no figure
-    table = ("\n\n| Adapter | Tasks | Repeats | Mean score | Solved at least once | Cost (USD) |\n|---|---|---|---|---|---|\n"
-             f"| final | {summary['tasks']} | {summary['repeats']} | {figure(summary['mean_score'])} | "
-             f"{figure(summary['solved_once'])} | "
-             + ("unknown" if summary["cost_usd"] is None else f"{summary['cost_usd']:.4f}") + " |\n"
-             + (f"\n{summary['unscored']} run(s) were not the agent's result (their environment failed; "
-                f"{summary['unavailable']} task(s) unavailable): counted, left out of the mean.\n"
-                if summary.get("unscored") else ""))
+    from hermit.trainer.card import EVAL_HEADER, eval_row
+    table = "\n\n" + EVAL_HEADER + "\n|---|---|---|---|---|---|---|---|\n" + eval_row("final", summary) + "\n"
     card.write_text(head + "## Evaluation" + table + "\nWhere it has not been tested" + tail)
     if Tree.commit(checkout, f"card: eval results of {run_name}/final\n"):
         tree.tag(f"{run_name}/final", Tree.head(checkout), force=True)

@@ -133,19 +133,36 @@ TOOL_MISSING = re.compile(r"\buvx?: command not found|/\.local/bin/env: No such 
 # that cannot execute on its host ("Exec format error": an i386 build under Modal's gVisor), said by an infra
 # failure's message; and a verifier that says its environment failed (reward.json `environment_failed` beside no
 # reward: a grader that found the unpatched tree failing the same way).
-UNAVAILABLE_AFTER = 1
+UNAVAILABLE_AFTER = 2                # a deterministic failure is run again once (after infra_wait_s) before the mark
 BUILD_FAILED = {"SandboxBuildFailedError", "ImageBuildError"}
 EXEC_FORMAT = re.compile(r"Exec format error", re.IGNORECASE)
 ENVIRONMENT_FAILED = "environment_failed"           # a verifier's reward.json key: its environment's failure
+# What a failure that may pass says, whatever its type: a registry's or provider's rate limit, a timeout, a connection
+# or name resolution that failed, a server's 5xx, a quota, a provider's capacity or a snapshot it could not make
+# (Modal's, Daytona's). Such a build or start failure is infra that runs again, never a task marked unavailable.
+TRANSIENT = re.compile(r"\b429\b|too ?many ?requests|rate[ _-]?limit|time[ds]? ?out|deadline exceeded|"
+                       r"connection (?:reset|refused|aborted|closed|error)|broken pipe|\b5\d\d\b|service unavailable|"
+                       r"bad gateway|temporar(?:y|ily)|name resolution|could not resolve|resolve host|no such host|"
+                       r"\bdns\b|quota|capacity|resource ?exhausted|snapshot\b.*\berror|try again|unavailable",
+                       re.IGNORECASE)
+
+
+def transient(message: str) -> bool:
+    """Whether a failure's message says it may pass (TRANSIENT)."""
+    return bool(TRANSIENT.search(message or ""))
 
 
 def deterministic(kind: str | None, message: str = "", rewards: dict | None = None) -> str | None:
     """Why an infra rollout's environment fails every run of the task alike (the comment above), or None: an exception
-    type of a build that failed, an exec format error in what it said, a verifier's `environment_failed`."""
+    type of a build that failed, an exec format error in what it said, a verifier's `environment_failed` (which a
+    grader writes only on a real failure of the unpatched tree, never on a timeout); never a failure whose message is
+    a transient one's (TRANSIENT)."""
+    if isinstance(rewards, dict) and rewards.get(ENVIRONMENT_FAILED) and rewards.get("reward") is None:
+        return "its verifier found the environment failing without the agent's work too (environment_failed)"
+    if transient(message):
+        return None
     if kind in BUILD_FAILED:
         return f"its image did not build ({kind})"
-    if isinstance(rewards, dict) and rewards.get(ENVIRONMENT_FAILED):
-        return "its verifier found the environment failing without the agent's work too (environment_failed)"
     if EXEC_FORMAT.search(message or ""):
         return "a program of its environment cannot execute on the host (Exec format error)"
     return None

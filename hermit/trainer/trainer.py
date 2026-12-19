@@ -333,6 +333,12 @@ class Trainer:
         if self.environments is not None and hasattr(self.environments, "keep_memo"):
             # the tasks whose environment failed deterministically, kept with the run: a resumed run skips them too
             self.environments.keep_memo(self.run_dir / UNAVAILABLE_FILE)
+            # the run's tasks: unavailable up front, or refused before any session when their data is missing
+            ids = dict.fromkeys([*self.data.splits["train"], *(self.data.splits.get("val") or [])])
+            try:
+                self.environments.preflight([self.data.tasks[t] for t in ids])
+            except ValueError as exc:
+                raise SystemExit(f"train refuses to start: {exc}") from None
         self.tool_runner = ToolRunner(self.config, records=records, work_root=self.run_dir / "tool_calls")
         (self.run_dir / "agent_logs").mkdir(exist_ok=True)       # run_agent's log copies, shown read-only
         binds = [Bind(self.ws.adapter, "/w/adapter", True), Bind(self.ws.learning_material, "/w/material"),
@@ -783,6 +789,8 @@ class Trainer:
         record = {"step": n, "epoch": progress.epoch, "tasks": chunk, **({"bootstrap": True} if what == "bootstrap" else {}),
                   **(selection or {}), "epoch_end": progress.is_epoch_end, **self._request(progress, result),
                   "rollout": {"mean_score": scored_mean(results),     # the agent's results only (unscored_cause)
+                              "mean_all": (sum(float(r["judge"]["score"]) for r in results) / len(results)
+                                           if results else None),          # the unscored ones as 0
                               "scores": {r["id"]: r["judge"]["score"] for r in results if unscored_cause(r) is None},
                               "unscored": sorted(str(r["id"]) for r in results if unscored_cause(r) is not None),
                               "unavailable": sorted(str(r["id"]) for r in results if r.get("unavailable")),
@@ -803,7 +811,8 @@ class Trainer:
         left = record["rollout"]["unscored"]
         self.log(f"step {n}: mean score {record['rollout']['mean_score']}"
                  + (f" ({len(results) - len(left)} scored; {len(left)} unscored, "
-                    f"{len(record['rollout']['unavailable'])} of them unavailable)" if left else "")
+                    f"{len(record['rollout']['unavailable'])} of them unavailable; mean_all "
+                    f"{record['rollout']['mean_all']})" if left else "")
                  + f", evolver {result.status}: {result.summary}"
                  f"; adapter {'changed' if record['changed'] else 'unchanged'}"
                  + (f"; repaired {len(repaired)} file(s)" if repaired else ""))

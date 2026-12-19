@@ -377,15 +377,25 @@ rollout's (`extra.attempts`). One that stays infra is marked `unscored` and the 
 records a failed run (status `judge_error`, score 0, its usage and log kept, `unscored` naming its cause), which is
 counted and never scored: `hermit eval` counts it among its `errors` and `unscored` and leaves it out of `mean_score`
 (`mean_all` counts it 0), a training step's mean and the learning material's leave it out (their `unscored` lists
-it), a learner's `run_agent` result says `unscored`, and GEPA and SkillOpt compare candidates over the tasks they have
-a score for; `python -m hermit.harbor.report <eval dir>` gives pass@1 over the runs that are the agent's result
-([Evaluation](../guides/evaluation.md)). A task whose environment fails the same way whatever the agent does (its image
-did not build, a program of it cannot execute on the host, "Exec format error", as an i386 build under Modal's gVisor,
-or a verifier that says so: `environment_failed` in its reward.json beside no reward, as a grader writes when the
-unpatched tree fails too) is not run again: after `unavailable_after` such failures (default 1) the task is
-`unavailable` for the rest of the run, skipped by later rollouts and evals (unscored, `unavailable`, no environment
-started and no agent run), listed in the run's `unavailable.json` (a resumed run and the run's evals read it; delete
-it to try those tasks again), the eval summary's `unavailable_tasks` and the training summary's. Each eval row keeps the rollout's
+it), a learner's `run_agent` result says `unscored`, and GEPA and SkillOpt compare candidates paired, on the tasks
+scored for every candidate compared; `python -m hermit.harbor.report <eval dir>` gives pass@1 over the runs that are
+the agent's result ([Evaluation](../guides/evaluation.md)). Only what the agent cannot cause is unscored: its
+environment's start, build or driver, a verifier that ran no test or says its environment failed, a provider that
+could not serve; whatever the agent can influence (its patch, its session's end, what it left for the verifier) is
+its 0. A task whose environment fails the same way whatever the agent does (its image did not build, a program of it
+cannot execute on the host, "Exec format error", as an i386 build under Modal's gVisor, or a verifier that says so:
+`environment_failed` in its reward.json beside no reward, as a grader writes when the unpatched tree fails too, on a
+real exit, never a timeout) runs again once after `infra_wait_s`; at `unavailable_after` such failures (default 2) the
+task is `unavailable`: skipped by later rollouts and evals (unscored, `unavailable`, no environment started and no
+agent run), listed in the run's `unavailable.json` (a resumed run and the run's evals read it; delete it to try those
+tasks again), the eval summary's `unavailable_tasks` and the training summary's. A failure whose message says it may
+pass (a rate limit, 429, a timeout, a connection or name resolution that failed, a 5xx, a quota, a provider's capacity
+or snapshot error) is never deterministic. Each entry carries its task directory's fingerprint (its files' paths,
+sizes and times): a task converted again, or given its data, is another task, and its entry is dropped. A benchmark's
+configs can share one memo (`unavailable_file`), so a baseline's run and a method's skip the same tasks. Before a run
+starts, a task whose task.toml `[metadata]` says `unavailable = "<why>"` is marked up front, and a task that lacks a
+file `required_files` names (its data, fetched on demand) refuses the run with the tasks named, unless
+`missing_data: skip` marks it unavailable instead: no agent session is spent on a task that cannot be graded. Each eval row keeps the rollout's
 `outcome` (`status`: ok, timeout, agent_error or infra; `failure_cause`, `timed_out`, `exit_code`, `unscored`,
 `verifier_reward_raw`), as the runner's output kept it; a setting is overridden on the command line by its path
 (`environment.harbor.infra_retries=0`). AlgoTune's judge (`examples/algotune/utils/judge.py`) reads the same verdict
@@ -477,7 +487,9 @@ from the trial's files after the trial.
 | `start_timeout_s`, `verify_timeout_s` | how long Hermit waits for the driver's start and its verifier |
 | `busy_retries`, `busy_wait_s` | how many times a session the provider could not serve runs the task again in a fresh environment, over all of its runs (default 3, not counted in `infra_retries`), the n-th after n x `busy_wait_s` (120 s) |
 | `infra_retries`, `infra_wait_s` | how many times a rollout that is not the agent's result runs again in a fresh environment (default 2), each after how long (300 s); never one whose cause runs no better again (`disk`, `model_rejected`) |
-| `unavailable_after` | after how many deterministic environment failures (its image did not build, an exec format error, a verifier's `environment_failed`) a task is unavailable for the rest of the run (default 1; such a failure is never run again); 0: never, such a failure runs again as any infra |
+| `unavailable_after` | after how many deterministic environment failures (its image did not build, an exec format error, a verifier's `environment_failed`; never a transient one's) a task is unavailable (default 2, the first run again after `infra_wait_s`); 0: never, such a failure runs again as any infra |
+| `unavailable_file` | a memo of unavailable tasks the benchmark's configs share (relative to the benchmark file's folder); default the run directory's `unavailable.json` |
+| `required_files`, `missing_data` | globs (relative to a task's directory) every task of a run must have, its data fetched on demand: a run whose tasks lack one refuses to start (`refuse`, the default) or marks them unavailable up front (`skip`) |
 | `verifier_timeout`, `pass_reward`, `reward_key` | a verifier that ran out of its time: `agent` (scored 0) or `infra`; the reward that passes (1.0; null: a scale); the reward's key (a verifier that left no reward under it is infra) |
 | `verifier_redact` | regexes removed from the verifier's output the feedback and an infra verdict quote (a test's expected answer the learner must not read) |
 

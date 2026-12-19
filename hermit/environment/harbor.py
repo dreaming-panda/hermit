@@ -48,11 +48,17 @@ Settings (a run config's `environment.harbor`, merged over the benchmark file it
   busy_retries, busy_wait_s   a session the provider could not serve runs again in a fresh environment this many times
                     over the task's runs (default 3, not counted in infra_retries), the n-th after n x this (120 s), as
                     the runner's busy_retries
-  unavailable_after a task whose environment failed deterministically this many times (default 1; its image did not
-                    build, a program there cannot execute, its verifier said `environment_failed`: harbor_errors.
-                    deterministic) is unavailable for the rest of the run: not run again (no infra_retries), skipped
-                    by later rollouts and evals (unscored, `unavailable`), kept in the run's unavailable.json
-                    (UnavailableMemo) so a resumed run skips it too; 0: never (such a failure is retried as any infra)
+  unavailable_after a task whose environment failed deterministically this many times (default 2; its image did not
+                    build, a program there cannot execute, its verifier said `environment_failed`, none of it a
+                    transient error's: harbor_errors.deterministic) is unavailable: a failure before that runs again
+                    after infra_wait_s, as any infra; once marked, it is skipped by later rollouts and evals
+                    (unscored, `unavailable`), kept in the run's unavailable.json (UnavailableMemo: a resumed run
+                    skips it too) or in `unavailable_file`; 0: never (such a failure is retried as any infra)
+  unavailable_file  a memo the benchmark's configs share (relative to the benchmark file's folder): a baseline's run
+                    and a method's skip the same tasks
+  required_files, missing_data   globs every task of a run must have (data fetched on demand): the run refuses to
+                    start when one lacks them (missing_data: refuse, the default), or marks it unavailable up front
+                    (skip); a task whose task.toml [metadata] says `unavailable` is marked up front either way
 
 An environment runs the task's commands where Harbor runs them (isolation `remote`): `exec` runs a command in the
 task's main container as the task's agent user, from its working directory (the workspace), a variable passed by name
@@ -111,7 +117,8 @@ SETTINGS = (*MULTIPLIERS, "benchmark", "tasks_dir", "environment", "verifier", "
             "setup_timeout_sec", "allowed_hosts", "docker_cleanup", "rmi_threshold_gb", "disk_gate_gb",
             "disk_gate_wait_s", "tmp_gate_gb", "image_sizes", "jobs_dir", "harbor", "start_timeout_s",
             "verify_timeout_s", "verifier_timeout", "pass_reward", "reward_key", "infra_retries", "infra_wait_s",
-            "busy_retries", "busy_wait_s", "verifier_redact", "unavailable_after",
+            "busy_retries", "busy_wait_s", "verifier_redact", "unavailable_after", "unavailable_file",
+            "required_files", "missing_data",
             "dataset")
 VERIFIER_TIMEOUTS = ("agent", "infra")
 UNAVAILABLE_FILE = "unavailable.json"   # in a run's directory: the tasks the run marked unavailable
@@ -209,6 +216,11 @@ class HarborEnvironments:
         self.busy_retries = self._count("busy_retries", errors.BUSY_RETRIES, int)
         self.busy_wait_s = self._count("busy_wait_s", errors.BUSY_WAIT_S, float)
         self.unavailable_after = self._count("unavailable_after", errors.UNAVAILABLE_AFTER, int)
+        self.missing_data = str(s.get("missing_data") or "refuse")
+        if self.missing_data not in ("refuse", "skip"):
+            raise ValueError(f"environment.harbor.missing_data is refuse or skip, not {self.missing_data!r}")
+        if not isinstance(s.get("required_files") or [], list):
+            raise ValueError("environment.harbor.required_files is a list of globs (relative to a task's directory)")
         self.memo = UnavailableMemo(self.unavailable_after)   # in memory until the run names its file (keep_memo)
         sizes = json.loads(self.path(s["image_sizes"]).read_text()) if s.get("image_sizes") else {}
         self.image_sizes = {k: v for k, v in sizes.items() if not str(k).startswith("_")}
@@ -226,10 +238,78 @@ class HarborEnvironments:
         atexit.register(self.stop_all)
 
     def keep_memo(self, path: Path) -> "UnavailableMemo":
-        """The run's unavailable tasks kept in `path` (its run directory's unavailable.json), those already there read
-        (a resumed run's)."""
-        self.memo = UnavailableMemo(self.unavailable_after, path)
+        """The run's unavailable tasks kept in `path` (its run directory's unavailable.json), or in the benchmark's
+        shared file (`unavailable_file`, relative to the benchmark file's folder) when set; those already there read
+        (a resumed run's, another run's) and logged."""
+        shared = self.settings.get("unavailable_file")
+        self.memo = UnavailableMemo(self.unavailable_after, self.path(shared) if shared else path)
+        marked = self.memo.marked()
+        if marked:
+            self.log(f"{len(marked)} task(s) unavailable in {self.memo.path} (their environment failed "
+                     f"deterministically, or up front), skipped: "
+                     + "; ".join(f"{t}: {self.memo.tasks[t].get('reason')}" for t in marked[:20])
+                     + (" ..." if len(marked) > 20 else ""))
         return self.memo
+
+    @staticmethod
+    def fingerprint(task_dir: Path) -> str:
+        """A task directory's fingerprint for the memo: every file's relative path, size and modification time (no
+        content read: a task's data can be large), so a task converted again, or given its data, is another task."""
+        import hashlib
+        h = hashlib.sha256()
+        root = Path(task_dir)
+        for top, dirs, names in os.walk(root):
+            dirs.sort()
+            for name in sorted(names):
+                full = Path(top) / name
+                try:
+                    st = full.lstat()
+                except OSError:
+                    continue
+                h.update(f"{full.relative_to(root).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\0".encode())
+        return h.hexdigest()[:16]
+
+    def preflight(self, tasks) -> dict:
+        """Before a run: each task whose task.toml [metadata] says `unavailable` is marked so up front; a task that
+        lacks a file `required_files` names (a glob relative to its directory: data fetched on demand) refuses the run
+        (ValueError naming them), unless `missing_data: skip`, which marks it unavailable instead. Returns
+        {"unavailable": [...], "missing": [...]}."""
+        import fnmatch
+        import tomllib
+        required = [str(g) for g in (self.settings.get("required_files") or [])]
+        upfront, missing = [], []
+        for task in tasks:
+            tid = getattr(task, "id", None) or (task.get("id") if isinstance(task, dict) else str(task))
+            try:
+                where = self.task_dir(task)
+            except ValueError:
+                continue
+            try:
+                meta = tomllib.loads((where / "task.toml").read_text()).get("metadata") or {}
+            except (OSError, ValueError):
+                meta = {}
+            if meta.get("unavailable"):
+                self.memo.mark(tid, f"the task says it is unavailable: {meta['unavailable']}", self.fingerprint(where))
+                upfront.append(str(tid))
+                continue
+            if required and where.is_dir():
+                files = [f.relative_to(where).as_posix() for f in where.rglob("*") if f.is_file()]
+                lacks = [g for g in required if not any(fnmatch.fnmatchcase(f, g) for f in files)]
+                if lacks:
+                    missing.append((str(tid), lacks, where))
+        if missing and self.missing_data == "skip":
+            for tid, lacks, where in missing:
+                self.memo.mark(tid, f"its data is not here ({', '.join(lacks)})", self.fingerprint(where))
+        elif missing:
+            names = ", ".join(t for t, _, _ in missing[:10]) + (" ..." if len(missing) > 10 else "")
+            raise ValueError(f"{len(missing)} task(s) of this run lack the files environment.harbor.required_files "
+                             f"names ({', '.join(missing[0][1])} for {missing[0][0]}): {names}. Fetch their data and "
+                             "convert them (the benchmark's README), or set environment.harbor.missing_data: skip to "
+                             "run without them (marked unavailable, unscored)")
+        if upfront or missing:
+            self.log(f"preflight: {len(upfront)} task(s) unavailable up front"
+                     + (f", {len(missing)} without their data skipped" if missing else ""))
+        return {"unavailable": upfront, "missing": [t for t, _, _ in missing]}
 
     def stop_all(self) -> None:
         """Every environment still up (this process is ending): stopped, its compose projects taken down."""
@@ -457,60 +537,102 @@ class HarborEnvironments:
 
 
 class UnavailableMemo:
-    """The run's tasks whose environment failed deterministically (harbor_errors.deterministic), counted by task id: one
-    that failed so `after` times is unavailable for the rest of the run (`after` 0: never). Kept in `path` (JSON:
-    {task id: {failures, reason, message, unavailable}}) when the run names one, read back by a resumed run, written
-    whole and in place by rename at each change; shared by the run's threads."""
+    """The tasks whose environment failed deterministically (harbor_errors.deterministic), counted by task id: one that
+    failed so `after` times is unavailable (`after` 0: never), skipped from then on. Kept in `path` (JSON: {task id:
+    {failures, reason, message, unavailable, fingerprint, upfront}}) when the run names one: its run directory's
+    unavailable.json, read back by a resumed run and its evals, or a file a benchmark's configs share
+    (environment.harbor.unavailable_file: a baseline's and a method's runs skip the same tasks). Each entry carries
+    the task directory's fingerprint (HarborEnvironments.fingerprint) when one was given: an entry of a task whose
+    directory changed since (converted again, its data fetched) is dropped, never applied to the new task. Written under
+    a file lock, merged with what another process wrote meanwhile, and in place by rename; shared by the run's threads.
+    A task marked `upfront` (its task.toml's [metadata] unavailable, or its data missing with missing_data: skip) is
+    unavailable whatever `after` says."""
 
     def __init__(self, after: int = errors.UNAVAILABLE_AFTER, path: Path | None = None):
         self.after, self.path = int(after), Path(path) if path is not None else None
         self._lock = threading.Lock()
-        self.tasks: dict[str, dict] = {}
-        if self.path is not None and self.path.is_file():
-            try:
-                kept = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, RecursionError):
-                kept = None
-            if isinstance(kept, dict):
-                self.tasks = {str(k): dict(v) for k, v in kept.items() if isinstance(v, dict)}
+        self.tasks: dict[str, dict] = self._read()
+
+    def _read(self) -> dict:
+        if self.path is None or not self.path.is_file():
+            return {}
+        try:
+            kept = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return {}
+        return {str(k): dict(v) for k, v in kept.items() if isinstance(v, dict)} if isinstance(kept, dict) else {}
 
     @property
     def enabled(self) -> bool:
         return self.after > 0
 
-    def unavailable(self, task_id) -> dict | None:
-        """The memo's entry for a task marked unavailable, else None."""
-        if not self.enabled:
+    def _current(self, task_id, fingerprint) -> dict | None:
+        """The task's entry, None when it has none or its fingerprint is another's (the entry dropped)."""
+        key = str(task_id)
+        entry = self.tasks.get(key)
+        if entry and fingerprint and entry.get("fingerprint") and entry["fingerprint"] != fingerprint:
+            del self.tasks[key]                          # the task changed since: its failures are not this task's
+            self._write(drop=[key])
             return None
-        with self._lock:
-            entry = self.tasks.get(str(task_id))
-            return dict(entry) if entry and entry.get("unavailable") else None
+        return entry
 
-    def failed(self, task_id, reason: str, message: str = "") -> bool:
+    def unavailable(self, task_id, fingerprint: str | None = None) -> dict | None:
+        """The memo's entry for a task marked unavailable, else None."""
+        with self._lock:
+            entry = self._current(task_id, fingerprint)
+            if not entry or not entry.get("unavailable") or not (self.enabled or entry.get("upfront")):
+                return None
+            return dict(entry)
+
+    def failed(self, task_id, reason: str, message: str = "", fingerprint: str | None = None) -> bool:
         """A deterministic failure of the task's environment, counted; whether the task is now unavailable."""
         if not self.enabled:
             return False
         with self._lock:
-            entry = self.tasks.setdefault(str(task_id), {"failures": 0})
+            entry = self._current(task_id, fingerprint) or {"failures": 0}
+            self.tasks[str(task_id)] = entry
             entry["failures"] = int(entry.get("failures") or 0) + 1
             entry.update(reason=reason, message=str(message or "")[-600:],
-                         unavailable=entry["failures"] >= self.after)
-            self._write()
+                         unavailable=entry["failures"] >= self.after,
+                         **({"fingerprint": fingerprint} if fingerprint else {}))
+            self._write(keep=[str(task_id)])
             return bool(entry["unavailable"])
+
+    def mark(self, task_id, reason: str, fingerprint: str | None = None) -> None:
+        """A task unavailable up front (no run of it can be the agent's result: its data is missing, or its task says
+        so)."""
+        with self._lock:
+            self.tasks[str(task_id)] = {"failures": 0, "reason": reason, "message": "", "unavailable": True,
+                                        "upfront": True, **({"fingerprint": fingerprint} if fingerprint else {})}
+            self._write(keep=[str(task_id)])
 
     def marked(self) -> list[str]:
         """The ids of the tasks marked unavailable, sorted."""
         with self._lock:
             return sorted(k for k, v in self.tasks.items() if v.get("unavailable"))
 
-    def _write(self) -> None:
+    def _write(self, keep=(), drop=()) -> None:
+        """This process's entries `keep` written over what the file holds now (another run sharing it may have added
+        its own), `drop` removed from it."""
         if self.path is None:
             return
+        import fcntl
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            part = self.path.with_name(f".{self.path.name}.{os.getpid()}.part")
-            part.write_text(json.dumps(self.tasks, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-            os.replace(part, self.path)
+            with open(self.path.with_name(f".{self.path.name}.lock"), "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                merged = self._read()
+                for key in drop:
+                    merged.pop(key, None)
+                for key in keep:
+                    if key in self.tasks:
+                        merged[key] = self.tasks[key]
+                for key, entry in merged.items():            # what another process wrote: seen here too
+                    if key not in keep:
+                        self.tasks.setdefault(key, entry)
+                part = self.path.with_name(f".{self.path.name}.{os.getpid()}.part")
+                part.write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+                os.replace(part, self.path)
         except OSError as exc:                           # the memo is a saving, never the run's failure
             print(f"WARNING hermit: the unavailable tasks could not be kept in {self.path}: {exc}", file=sys.stderr,
                   flush=True)

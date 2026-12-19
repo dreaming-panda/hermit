@@ -227,7 +227,13 @@ def environment_rollout(task: Task, given: dict, adapter: Path | None, pipeline,
     attempts, retries = Attempts(), Retries(environments)
     stopping = retries.stopping
     memo = getattr(environments, "memo", None)
-    marked = memo.unavailable(task.id) if memo is not None else None
+    fingerprint = None                                   # the task directory's: a changed task's entry is dropped
+    if memo is not None and callable(getattr(environments, "fingerprint", None)):
+        try:
+            fingerprint = environments.fingerprint(environments.task_dir(task))
+        except (OSError, ValueError):
+            fingerprint = None
+    marked = memo.unavailable(task.id, fingerprint) if memo is not None else None
     if marked:                                           # its environment failed deterministically before: not run
         out = _infra_output(task, "unavailable", f"the task is unavailable in this run: {marked.get('reason')}"
                             + (f" ({marked['message']})" if marked.get("message") else ""), started, ran=False)
@@ -250,16 +256,15 @@ def environment_rollout(task: Task, given: dict, adapter: Path | None, pipeline,
         _scrub_log(out)                                  # the log the record names, scrubbed of the run's keys
         attempts.add(out)
         lasting = out.extra.get("deterministic") if out.extra.get("unscored") is not None else None
-        if lasting and memo is not None and memo.enabled:   # run again, it would fail alike: not run again
+        if lasting and memo is not None and memo.enabled:   # counted: at unavailable_after, not run again
             message = str(out.extra.get("exception_message") or
                           (out.extra.get("verified") or {}).get("exception_message") or "")
-            now = memo.failed(task.id, lasting, message)
-            print(f"hermit {task.id}: its environment failed deterministically ({lasting}); not run again"
-                  + ("; unavailable for the rest of the run" if now else ""), file=sys.stderr, flush=True)
-            done = attempts.output()
-            if now:
+            if memo.failed(task.id, lasting, message, fingerprint):
+                print(f"hermit {task.id}: its environment failed deterministically ({lasting}); unavailable for the "
+                      "rest of the run", file=sys.stderr, flush=True)
+                done = attempts.output()
                 done.extra = {**(done.extra or {}), "unavailable": lasting}
-            return done
+                return done
         state, wait = retries.next(out, final, said_by_agent)
         if state in (DONE, STOP):
             return attempts.output()
@@ -348,8 +353,9 @@ def _environment_run(task: Task, given: dict, adapter: Path | None, pipeline, en
             else None
         if lasting:                                      # its image did not build, a program there cannot execute
             out.extra["deterministic"] = lasting
-    except ValueError as exc:                            # no task directory: the task set's, not the environment's
-        return _failed_record(task, given, started, exc, "the task's environment could not be given")
+    except ValueError as exc:                            # no task directory: the task set's, never the agent's
+        return {**_failed_record(task, given, started, exc, "the task's environment could not be given"),
+                "unscored": "task_missing"}
     except OSError as exc:                               # this machine's, the environment's teardown among it
         if out is None or out.extra.get("unscored") is None and "verified" not in out.extra:
             out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun, ran=out is not None,

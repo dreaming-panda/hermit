@@ -3198,22 +3198,67 @@ def test_an_image_that_does_not_build_marks_the_task_unavailable_and_later_rollo
 
 
 def test_unavailable_after_counts_deterministic_failures_and_zero_retries_them_as_any_infra(tmp_path, monkeypatch):
-    """unavailable_after 2: the first deterministic failure is not run again but the task stays available; the second
-    marks it. 0: the memo is off, and such a failure runs again (infra_retries) as any infra."""
+    """unavailable_after 2 (the default): the first deterministic failure runs again after infra_wait_s, as any infra;
+    the second marks the task, and it runs no more. 0: the memo is off, and such a failure runs again (infra_retries)
+    as any infra. A transient failure (a rate limit, a timeout) is never deterministic, whatever its type."""
+    from hermit.environment import harbor_errors
+    assert harbor_errors.UNAVAILABLE_AFTER == 2
     environments, pauses = Lasting(tmp_path, kind="RuntimeError", after=2,
                                    message="Agent setup failed: /bin/sh: 1: node: Exec format error"), []
     record, _ = _infra_run(tmp_path, environments, pauses, monkeypatch)
-    assert environments.starts == 1 and "unavailable" not in record and record["unscored"] == "sandbox_failed"
-    record, _ = _infra_run(tmp_path, environments, pauses, monkeypatch)
-    assert environments.starts == 2 and "Exec format error" in record["unavailable"]
+    assert environments.starts == 2 and pauses == [7.0] and "Exec format error" in record["unavailable"]
     _infra_run(tmp_path, environments, pauses, monkeypatch)
-    assert environments.starts == 2 and pauses == []
+    assert environments.starts == 2 and pauses == [7.0]
     off = Lasting(tmp_path, kind="ImageBuildError", after=0)
     record, _ = _infra_run(tmp_path, off, pauses, monkeypatch)
-    assert off.starts == 3 and pauses == [7.0, 7.0] and "unavailable" not in record and not off.memo.marked()
+    assert off.starts == 3 and "unavailable" not in record and not off.memo.marked()
+    for said in ("pull: toomanyrequests: You have reached your pull rate limit", "429 Too Many Requests",
+                 "the build timed out", "connection reset by peer", "503 Service Unavailable",
+                 "Temporary failure in name resolution", "Daytona: snapshot creation ended in ERROR",
+                 "no capacity in the region"):
+        flaky = Lasting(tmp_path, kind="ImageBuildError", message=said, after=1)
+        _infra_run(tmp_path, flaky, [], monkeypatch)
+        assert flaky.starts == 3 and not flaky.memo.marked(), said
     plain = Lasting(tmp_path, kind="RuntimeError", message="the image did not pull")   # not deterministic: retried
     _infra_run(tmp_path, plain, [], monkeypatch)
     assert plain.starts == 3 and not plain.memo.marked()
+
+
+def test_the_memo_drops_a_changed_tasks_entry_is_shared_by_file_and_preflight_marks_or_refuses(tmp_path):
+    """An entry is the task directory's (its fingerprint): a task converted again, or given its data, is another task
+    and its entry is dropped. Two memos on one file see each other's entries. The preflight marks a task whose
+    task.toml says `unavailable` up front (whatever unavailable_after says), and refuses a run whose tasks lack the
+    required files, unless missing_data: skip marks them unavailable instead."""
+    import time as clock
+    from hermit.environment.harbor import UnavailableMemo
+    from hermit.task import Task
+    tasks = tmp_path / "tasks"
+    for name, meta in (("ok", ""), ("gone", 'unavailable = "the release has no data for it"\n'), ("bare", "")):
+        (tasks / name / "environment").mkdir(parents=True)
+        (tasks / name / "task.toml").write_text(f"[metadata]\n{meta}")
+    (tasks / "ok" / "environment" / "src.tgz").write_text("data")
+    environments = HarborEnvironments({"tasks_dir": str(tasks), "harbor": sys.executable,
+                                       "required_files": ["environment/src.tgz"], "unavailable_after": 0},
+                                      base=tmp_path, log=lambda m: None)
+    shared = tmp_path / "shared" / "unavailable.json"
+    environments.keep_memo(shared)
+    rows = [Task(id=n, public={"id": n, "harbor_task": n}) for n in ("ok", "gone", "bare")]
+    with pytest.raises(ValueError, match="1 task.*bare.*missing_data: skip"):
+        environments.preflight(rows)
+    assert environments.memo.unavailable("gone")["upfront"] is True       # up front, though unavailable_after is 0
+    environments.missing_data = "skip"
+    assert environments.preflight(rows) == {"unavailable": ["gone"], "missing": ["bare"]}
+    other = UnavailableMemo(2, shared)                                    # another run on the shared file
+    assert other.marked() == ["bare", "gone"]
+    fp = environments.fingerprint(tasks / "ok")
+    other.failed("ok", "its image did not build", "", fp)
+    assert other.failed("ok", "its image did not build", "", fp) is True
+    assert UnavailableMemo(2, shared).unavailable("ok", fp)["failures"] == 2
+    clock.sleep(0.01)
+    (tasks / "ok" / "environment" / "poc.bin").write_text("its data fetched")   # converted again: another task
+    fresh = environments.fingerprint(tasks / "ok")
+    assert fresh != fp and UnavailableMemo(2, shared).unavailable("ok", fresh) is None
+    assert "ok" not in json.loads(shared.read_text())
 
 
 def test_a_verifier_that_says_its_environment_failed_marks_the_task_unavailable(harbor, tmp_path, monkeypatch):
@@ -3251,10 +3296,32 @@ def test_an_image_build_error_reaches_the_rollout_as_its_kind(harbor, monkeypatc
 def test_unavailable_after_is_a_setting_checked_like_the_retries(tmp_path):
     (tmp_path / "tasks").mkdir()
     base = {"tasks_dir": "tasks", "harbor": sys.executable}
-    assert HarborEnvironments(base, base=tmp_path).unavailable_after == 1
+    assert HarborEnvironments(base, base=tmp_path).unavailable_after == 2
     environments = HarborEnvironments({**base, "unavailable_after": 0}, base=tmp_path)
     assert environments.unavailable_after == 0 and not environments.memo.enabled
     memo = environments.keep_memo(tmp_path / "run" / "unavailable.json")
     assert environments.memo is memo and not memo.failed("t", "why")
     with pytest.raises(ValueError, match="unavailable_after"):
         HarborEnvironments({**base, "unavailable_after": -1}, base=tmp_path)
+
+
+def test_the_report_leaves_out_what_eval_leaves_out_and_compares_arms_paired(tmp_path):
+    """report.kind is hermit.common.unscored_cause's (a row's `unscored`, its outcome's infra), so an eval whose summary
+    left such a row out of its mean is read as finished; --paired compares arms on the tasks scored in every arm."""
+    from hermit.harbor import report as rep
+    def write(folder, rows, **summary):
+        folder.mkdir()
+        (folder / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (folder / "summary.json").write_text(json.dumps({"tasks": len(rows), "repeats": 1, **summary}))
+        return folder
+    ok = lambda tid, score: {"id": tid, "status": "ok", "judge": {"score": score, "extra": {"passed": score >= 1}}}
+    gone = lambda tid, **more: {"id": tid, "status": "error", "judge": {"score": 0.0, "feedback": "x"},
+                                "unscored": "task_missing", **more}
+    a = write(tmp_path / "a", [ok("t1", 1.0), ok("t2", 0.0), gone("t3")], errors=1, mean_score=0.5)
+    assert rep.kind(gone("t3")) == "infra" and rep.report(a)["finished"] and rep.report(a)["mean_score"] == 0.5
+    b = write(tmp_path / "b", [ok("t1", 1.0), gone("t2", unavailable="its image did not build"), ok("t3", 1.0)],
+              errors=1, mean_score=1.0)
+    got = rep.paired([a, b])
+    assert got["paired_tasks"] == ["t1"] and [arm["paired_mean"] for arm in got["arms"]] == [1.0, 1.0]
+    assert [arm["left_out"] for arm in got["arms"]] == [1, 1] and got["arms"][1]["unavailable"] == 1
+    assert rep.main(["--paired", str(a), str(b)]) == 0

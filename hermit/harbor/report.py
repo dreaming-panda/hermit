@@ -1,6 +1,7 @@
 """An eval of a Harbor benchmark, read from its results: pass@1 over the trials that are the agent's result.
 
     python -m hermit.harbor.report <eval dir or results.jsonl>... [--json]
+    python -m hermit.harbor.report --paired <eval A> <eval B>... [--json]   # arms on the tasks scored in all
 
 `hermit eval` records a trial that is not the agent's result (infra, once the run's runs again are spent:
 environment.harbor.infra_retries; or a task the run marked unavailable: environment.harbor.unavailable_after) as a
@@ -127,10 +128,14 @@ INFRA_SAID = ("Unscored", "the task's environment could not be given")
 
 
 def kind(row: dict) -> str:
-    """scored, infra or failed (the module's docstring)."""
+    """scored, infra or failed (the module's docstring): infra is what hermit eval leaves out of its mean
+    (hermit.common.unscored_cause: the row's `unscored`, its outcome's infra status), and, in the rows of an eval
+    before that field, what those rows said of it."""
+    from hermit.common import unscored_cause
+    if unscored_cause(row) is not None:
+        return "infra"
     output = row.get("output") if isinstance(row.get("output"), dict) else {}
-    outcome = row.get("outcome") if isinstance(row.get("outcome"), dict) else {}
-    if output.get("status") == "infra" or outcome.get("status") == "infra":   # a rollout that stayed infra
+    if output.get("status") == "infra" and row.get("status") != "ok":       # a rollout that stayed infra (older rows)
         return "infra"
     if row.get("status") == "ok":
         return "scored"
@@ -181,6 +186,29 @@ def report(path: Path) -> dict:
     return out
 
 
+def paired(paths) -> dict:
+    """Arms compared on the same tasks: the tasks with a scored trial in every arm's eval (`paths`: each an eval's
+    directory or results.jsonl), and each arm's mean score over them (a task's trials averaged first, so repeats count
+    as one task), beside each arm's own figures (summary: its mean_score, mean_all, infra and unavailable counts) and
+    the tasks left out. An arm's own mean is over the tasks scored for it; two arms' means are comparable only on the
+    intersection."""
+    arms, per_arm = [], []
+    for path in paths:
+        rows = rows_of(path)
+        scores: dict[str, list[float]] = {}
+        for row in rows:
+            if kind(row) != "infra":                     # the agent's result (a failed run is its 0)
+                scores.setdefault(str(row.get("id")), []).append(float((row.get("judge") or {}).get("score") or 0.0))
+        per_arm.append({t: sum(v) / len(v) for t, v in scores.items()})
+        arms.append({"results": str(path), **summary(rows),
+                     "tasks": len({str(r.get("id")) for r in rows}), "tasks_scored": len(scores)})
+    common = sorted(set.intersection(*(set(a) for a in per_arm))) if per_arm else []
+    for arm, means in zip(arms, per_arm):
+        arm["paired_mean"] = sum(means[t] for t in common) / len(common) if common else None
+        arm["left_out"] = len(means) - len(common)
+    return {"tasks_paired": len(common), "paired_tasks": common, "arms": arms}
+
+
 def _figure(value, percent: bool = False) -> str:
     if value is None:
         return "-"
@@ -200,7 +228,25 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("evals", nargs="+", type=Path, help="an eval's directory or its results.jsonl")
     parser.add_argument("--json", action="store_true", help="the figures as JSON, one object per eval")
+    parser.add_argument("--paired", action="store_true",
+                        help="compare the evals as arms on the tasks scored in every one of them (paired)")
     args = parser.parse_args(argv)
+    if args.paired:
+        try:
+            got = paired(args.evals)
+        except (OSError, ValueError) as exc:
+            print(f"paired: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps({k: v for k, v in got.items() if k != "paired_tasks"}))
+            return 0
+        print(f"{got['tasks_paired']} task(s) scored in every arm")
+        for arm in got["arms"]:
+            print(f"  {arm['results']}: paired mean {_figure(arm['paired_mean'])} on them; own mean "
+                  f"{_figure(arm['mean_score'])} over {arm['tasks_scored']} scored task(s), mean_all "
+                  f"{_figure(arm['mean_all'])}; {arm['infra']} infra trial(s) ({arm['unavailable']} unavailable), "
+                  f"{arm['left_out']} scored task(s) not in every arm")
+        return 0
     for path in args.evals:
         try:
             figures = report(path)

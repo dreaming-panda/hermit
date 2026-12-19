@@ -30,12 +30,26 @@ def render(*, template: dict, run_name: str, parent: str, evolver: str, task: st
         lines += ["", f"See the final step's report: `{report}` in the run records."]
     lines += ["", "## Evaluation", ""]
     if eval_results:
-        lines += ["| Adapter | Tasks | Repeats | Mean score | Solved at least once | Cost (USD) |", "|---|---|---|---|---|---|"]
-        for label, r in eval_results.items():
-            cost = "unknown" if r.get("cost_usd") is None else f"{r['cost_usd']:.4f}"
-            lines.append(f"| {label} | {r['tasks']} | {r['repeats']} | {r['mean_score']:.3f} | "
-                         f"{r['solved_once']:.3f} | {cost} |")
+        lines += [EVAL_HEADER, "|---|---|---|---|---|---|---|---|"]
+        lines += [eval_row(label, r) for label, r in eval_results.items()]
     else:
         lines.append("Not evaluated yet (`hermit eval`).")
     lines += ["", "Where it has not been tested: any task, model or pipeline other than the one above."]
     return "\n".join(lines) + "\n"
+
+
+# The evaluation table: the mean of the scored runs beside the mean with the unscored ones as 0 (mean_all) and their
+# count, so a number is never read without what it leaves out.
+EVAL_HEADER = ("| Adapter | Tasks | Repeats | Mean score (scored runs) | Mean, unscored as 0 | Unscored runs "
+               "(unavailable tasks) | Solved at least once | Cost (USD) |")
+
+
+def eval_row(label: str, r: dict) -> str:
+    """One adapter's row of the evaluation table (hermit eval's summary; a figure it lacks or has as null: -)."""
+    def figure(value, form=".3f"):
+        return "-" if value is None else format(value, form)
+    unscored = f"{r.get('unscored') or 0} ({r.get('unavailable') or 0})"
+    cost = "unknown" if r.get("cost_usd") is None else f"{r['cost_usd']:.4f}"
+    mean_all = r.get("mean_all", r.get("mean_score"))
+    return (f"| {label} | {r.get('tasks')} | {r.get('repeats')} | {figure(r.get('mean_score'))} | {figure(mean_all)} | "
+            f"{unscored} | {figure(r.get('solved_once'))} | {cost} |")
