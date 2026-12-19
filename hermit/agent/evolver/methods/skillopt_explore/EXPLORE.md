@@ -16,6 +16,7 @@ edit is judged from.
   `evidence/history.json`: each earlier step's outcome and its launches.
 - Training tasks not yet run this epoch: {remaining}. {seeded}
 - `task-info/`: the task description.
+- `skills/`: your own skills, read-only: `write-task/` (how to write a probe, with templates).
 - `notes.md`: your notes; kept for your next steps. Read it first, update it last.
 
 Validation and test tasks exist but are hidden from you: an edit is kept only if it beats the current skill on the
@@ -51,6 +52,10 @@ candidate tests); {probe_reserve} of them are reserved for probes (registered ta
 the other {originals}. A launch whose environment failed (status `infra`) is given back and must be launched again.
 Your edit is read only once all {cap} are launched: if you finish earlier you will be asked to go on, and launches you
 still leave are filled with the epoch's next original tasks.
+
+Before you write a probe, read `skills/write-task/SKILL.md` (read-only): when to write one, how to turn a hypothesis
+into a task that isolates one property, how to write a check that verifies it, the anti-patterns, and templates under
+`skills/write-task/templates/` to copy. {guide} `register_task` returns warnings for likely anti-patterns: read them.
 
 Probes are cheap to write and are evidence only: they never count as a score, and the skill is still judged on the
 hidden validation tasks. A good probe changes one thing about a failing task, so its result says whether your

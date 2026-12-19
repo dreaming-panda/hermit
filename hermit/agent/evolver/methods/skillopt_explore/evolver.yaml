@@ -28,6 +28,8 @@ params:
   max_reprompts: 3            # the session told, in the same session, what it left of its launches, at most this
                               # often; then the Evolver fills the rest with the epoch's next original tasks
   seed_batch: false           # true: the run's first step starts from SkillOpt's fixed batch (counted in the cap)
+  probe_guide: null           # a benchmark's guide to probes (relative to the run config), shown to the learner as
+                              # skills/probe-guide.md beside the write-task skill
   fallback_batch: true        # the session ran no batch: the epoch's next data.step_size tasks are; it handed back no
                               # usable edit: SkillOpt's own reflection on the step's batch
   expose_train_tests: false   # true: train/ also holds each training task's tests/

@@ -51,6 +51,7 @@ evolver:
     seed_batch: false                            # the first step's batch is the learner's too
     fallback_batch: true                         # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false
+    probe_guide: ../utils/probe-guide.md          # LiveMath's guide to probes, beside the write-task skill
     total_steps: 8                               # 4 epochs of two steps: the learning rate's cosine from 4 to 2
     minibatch_size: 8
     merge_batch_size: 8

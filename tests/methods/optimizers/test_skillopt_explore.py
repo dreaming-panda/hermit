@@ -640,3 +640,102 @@ def test_a_session_that_stops_early_is_told_what_is_left_then_the_step_is_filled
     assert any("probe reserve unspent" in w for w in first["warnings"])
     for h in state["history"]:                               # exactly the step's launches, every step
         assert h["explore"]["rollouts"]["total"] == 4 and h["explore"]["charged"] == 4
+
+
+# ---------- the learner's task-writing skill ----------
+
+SKILLS = Path(__file__).resolve().parents[3] / "hermit" / "agent" / "evolver" / "methods" / "skillopt_explore" / "skills"
+
+
+def test_the_write_task_skill_and_the_benchmarks_guide_reach_the_learner(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    seen = {}
+
+    def script(tools, root, prompt, step):
+        seen["skill"] = (root / "skills" / "write-task" / "SKILL.md").read_text()
+        seen["guide"] = (root / "skills" / "probe-guide.md").read_text()
+        seen["templates"] = sorted(p.name for p in (root / "skills" / "write-task" / "templates").iterdir())
+        seen["prompt"] = prompt
+    (tmp_path / "guide.md").write_text("# Toy probes\nChange the kind only.\n")
+    run(tmp_path, monkeypatch, script, probe_guide="guide.md")
+    assert "## Anti-patterns" in seen["skill"] and seen["guide"].startswith("# Toy probes")
+    assert seen["templates"] == ["behaviour", "harbor-code", "harbor-report", "mcq"]
+    assert "skills/write-task/SKILL.md" in seen["prompt"] and "skills/probe-guide.md" in seen["prompt"]
+
+
+def test_the_skills_are_bound_read_only_in_the_learners_sandbox(tmp_path, monkeypatch):
+    from hermit.agent.evolver.base import Progress
+    binds = {}
+
+    class Box:
+        def confines(self):
+            return True
+
+        def view(self, **kwargs):
+            binds.update({b.target: b for b in kwargs["binds"]})
+            return self
+
+        def close(self):
+            pass
+    monkeypatch.setattr(SkillOptExploreEvolver, "_cli", staticmethod(
+        lambda *a, **k: SimpleNamespace(usage=[], exit_code=0, extra={}, session=None)))
+    for d in ("root/skills", "root/train", "root/task-info", "view", "info", "out", "state", "scratch"):
+        (tmp_path / d).mkdir(parents=True)
+    ctx = SimpleNamespace(params={"backend": "opencode", "web_search": False}, sandbox=Box(), cancel=None, base=tmp_path,
+                          progress=Progress(1, 1, False),
+                          workspace=SimpleNamespace(output=tmp_path / "out", state=tmp_path / "state",
+                                                    task_info=tmp_path / "info", scratch=tmp_path / "scratch"))
+    evolver = SkillOptExploreEvolver()
+    evolver._skills = evolver._learner_skills(ctx)
+    evolver._session(ctx, tmp_path / "root", "prompt", [], tmp_path / "view")
+    assert binds["/skills"].source == evolver._skills and not binds["/skills"].writable
+    assert binds["/w"].writable and not binds["/train"].writable
+    assert os.readlink(tmp_path / "root" / "skills") == "/skills"
+
+
+@pytest.mark.parametrize("change, warned", [
+    ({"check": "echo '{\"reward\": 1}' > \"$PROBE_REWARD\"\n"}, "never writes a reward of 0"),
+    ({"instruction": "Question ... reply <answer>C</answer>."}, "holds '<answer>C</answer>'"),
+    ({"check": "EXPECTED=\"C\"\n[ \"$x\" = \"$EXPECTED\" ] && r=1 || r=0\necho \"{\\\"reward\\\": $r}\" > \"$PROBE_REWARD\"\n",
+      "instruction": "Question ... The correct answer is C."}, "says the answer the check expects"),
+    ({"check": "cat /home/me/notes > x\necho '{\"reward\": 0}' > \"$PROBE_REWARD\"\n"}, "outside the agent's working"),
+    ({"instruction": "Toy task 0 of kind ALPHA."}, "the base task's own"),
+])
+def test_register_task_warns_about_likely_anti_patterns(tmp_path, change, warned):
+    harness = _registering(tmp_path)
+    check = "grep -q '<answer>C</answer>' \"$PROBE_OUTPUT\" && echo '{\"reward\": 1}' > \"$PROBE_REWARD\" || " \
+            "echo '{\"reward\": 0}' > \"$PROBE_REWARD\"\n"
+    clean = harness.register_task(spec={**spec("clean", check=check), "instruction": "A variant of kind ALPHA."})
+    assert "warnings" not in clean
+    out = harness.register_task(spec={**spec("smelly", check=check), "instruction": "A variant of kind ALPHA.",
+                                      **change})
+    assert any(warned in w for w in out["warnings"]), out
+    assert harness.registry["smelly"]["versions"][0]["warnings"] == out["warnings"]
+
+
+def _registering(tmp_path):
+    """A harness whose write_task is the Trainer's check (hermit.trainer.probes.validate) on a local task set."""
+    from hermit.agent.evolver.base import Progress
+    from hermit.agent.evolver.methods.skillopt_explore.evolver import Harness
+    view = tmp_path / "view"
+    (view / "t00").mkdir(parents=True)
+    (view / "t00" / "instruction.md").write_text("Toy task 0 of kind ALPHA.\n")
+    tools = {"write_task": lambda spec, task_id, provenance: probes.validate(spec, {"t00"}, local=True)}
+    ctx = SimpleNamespace(tools=tools, params={}, cancel=None, progress=Progress(1, 1, False),
+                          workspace=SimpleNamespace(learning_material=tmp_path / "material"))
+    return Harness(SkillOptExploreEvolver(), ctx, tmp_path, {"tasks": [{"id": "t00", "dir": "t00"}], "kind": "local",
+                                                             "view": str(view)}, 4, "skill\n", False, {})
+
+
+def test_the_templates_parse_and_an_instantiated_probe_registers(tmp_path):
+    templates = SKILLS / "write-task" / "templates"
+    for check in templates.glob("*/check.sh"):
+        assert subprocess.run(["bash", "-n", str(check)]).returncode == 0, check
+    for check in templates.glob("*/check.py"):
+        compile(check.read_text(), str(check), "exec")
+    harness = _registering(tmp_path)
+    question = (templates / "mcq" / "task.md").read_text().replace("<", "[").replace(">", "]")
+    out = harness.register_task(spec={"base_task": "t00", "name": "reversed-implication", "instruction": question,
+                                      "check": (templates / "mcq" / "check.sh").read_text(),
+                                      "rationale": "does the agent reverse the implication?"})
+    assert out["id"] == "probe:reversed-implication@v1" and "warnings" not in out

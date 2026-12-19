@@ -46,6 +46,7 @@ evolver:
     seed_batch: false                  # the first step's batch is the learner's too
     fallback_batch: true               # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false          # the training tasks' tests stay hidden from the learner
+    probe_guide: probe-guide.md        # this set's guide to probes, beside the write-task skill
     total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
     minibatch_size: 8
     merge_batch_size: 8

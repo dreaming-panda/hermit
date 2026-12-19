@@ -1,0 +1,23 @@
+# Probes for WorkBuddy Bench Code (closed network)
+
+Each task is a work request on a Python repository under `/workspace` in its own container (bug fix, feature,
+refactor, ...), scored by hidden checks; the agent's network reaches only its model. A probe uses the base task's
+environment (the same repository and image) with your instruction and your check, which runs as the verifier in that
+container, after the agent, from its working directory. Copy `skills/write-task/templates/harbor-code/`.
+
+What usually goes wrong, and the probe that isolates it:
+
+- **The agent stops before verifying.** It edits code and finishes without running anything. Probe: a small change in
+  the same repository plus a test you supply in `files` (under `probe_tests/`, never `tests/`), whose check runs that
+  one test; a behaviour probe (`templates/behaviour/`) checks whether it ran the tests at all.
+- **It fixes the symptom, not the cause.** Probe: the same bug reached through a second call path (write a small test
+  for that path in `files`); a symptom fix passes the base's path and fails yours.
+- **It misreads the repository's conventions** (where configuration lives, how a module is registered). Probe: ask
+  for one small addition that needs exactly that convention; the check imports or runs it.
+- **It breaks something else.** Probe: ask for the base task's change in a smaller form and check one existing
+  behaviour next to it (run one existing test by name from the repository's own suite, as it is in the image).
+- **It needs the network** (pip install, a download). Probe: a task that is solvable offline; the check gives 0
+  with feedback when the agent's output shows a failed install.
+
+Keep checks fast (one test, seconds), deterministic and inside `/workspace`; the check may not use the base task's
+tests or solution (they are not in the probe's container).

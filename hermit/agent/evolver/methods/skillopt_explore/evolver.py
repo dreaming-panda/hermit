@@ -154,6 +154,52 @@ def render(record: dict, base: Path, params: dict, claude: bool) -> str:
     return task + "## Trajectory\n" + clip_middle(as_text(entries), int(params.get("evidence_chars") or 30000))
 
 
+REWARD_SET = re.compile(r"""\\?["']?reward\\?["']?\s*[:=]\s*([^,}\s)\\]+)""")
+COMPARED = re.compile(r"==|!=|\bgrep\b|\[\s.*\s=\s|EXPECTED|expected|\bin\s*[\[{(]")
+OUTSIDE = re.compile(r"(?<![\w$.}/-])/(etc|home|root|tmp|var|usr|opt|mnt|srv|proc|sys|logs|data|w)\b")
+LITERAL = re.compile(r"'([^'\n]{2,200})'|\"([^\"\n]{2,200})\"")
+
+
+def lint_probe(spec: dict, base_instruction: str | None) -> list[str]:
+    """Warnings (never refusals) for a probe's likely anti-patterns (skills/write-task/SKILL.md): a check that never
+    writes a 0, an instruction holding a literal the check expects, a check that reads paths outside the workspace,
+    an instruction identical to its base task's."""
+    import difflib
+    check, instruction = str(spec.get("check") or ""), str(spec.get("instruction") or "")
+    if check.startswith("#!"):                              # the interpreter's line names no path the check reads
+        check = check.split("\n", 1)[1] if "\n" in check else ""
+    out = []
+    values = {v.strip("'\"").lower() for v in REWARD_SET.findall(check)}
+    if values and values <= {"1", "1.0", "true"}:
+        out.append("the check never writes a reward of 0: it accepts whatever the agent does (a self-confirming "
+                   "check)")
+    shown = set()
+    for a, b in LITERAL.findall("\n".join(l for l in check.splitlines() if COMPARED.search(l))):
+        literal = (a or b).strip()
+        if len(literal) < 3 or literal in shown or any(k in literal for k in ("PROBE_", "reward", "feedback", "$")) \
+                or literal.startswith(("{", "-", "#")) or literal.isspace():
+            continue
+        shown.add(literal)
+        if literal in instruction:
+            out.append(f"the instruction holds {literal!r}, which the check expects: it may give the answer away")
+            break
+    if not any(w.startswith("the instruction holds") for w in out):
+        for value in re.findall(r"""(?:EXPECTED|expected|ANSWER|answer)\w*\s*=\s*[{(\[]?\s*["']([^"'\n]{1,80})["']""",
+                                check):
+            if re.search(rf"\b(answer|correct|solution)\b[^.\n]{{0,30}}\b{re.escape(value)}\b", instruction, re.I):
+                out.append(f"the instruction says the answer the check expects ({value!r}): it gives it away")
+                break
+    paths = sorted({m.group(0) for m in OUTSIDE.finditer(check)})
+    if paths:
+        out.append(f"the check names paths outside the agent's working directory ({', '.join(paths[:3])}): use "
+                   "relative paths and $PROBE_OUTPUT / $PROBE_WORKSPACE")
+    if base_instruction and difflib.SequenceMatcher(None, " ".join(instruction.split()),
+                                                    " ".join(base_instruction.split())).ratio() >= 0.95:
+        out.append("the instruction is the base task's own: a copy of an original tells nothing more than launching "
+                   "it; change the one property your hypothesis is about")
+    return out
+
+
 def _safe(text: str) -> str:
     from hermit.isolate import _safe as safe
     return safe(text)
@@ -236,11 +282,21 @@ class Harness:
                                  "update_task makes a new version of it")
             v = len(entry["versions"]) + 1 if entry else 1
             version = self._write(name, v, spec, "registered")
+            version["warnings"] = lint_probe(spec, self._base_instruction(spec["base_task"]))
             if entry is None:
                 entry = self.registry[name] = {"versions": []}
             entry["versions"].append(version)
             entry.update(active=v, retired=False)
-        return {"id": version["id"], "version": v, "base_task": spec["base_task"]}
+        return {"id": version["id"], "version": v, "base_task": spec["base_task"],
+                **({"warnings": version["warnings"]} if version["warnings"] else {})}
+
+    def _base_instruction(self, task_id: str) -> str | None:
+        """A training task's instruction, as the training view holds it."""
+        from hermit.sandbox import read_regular
+        meta = next((t for t in self.training["tasks"] if t["id"] == task_id), None)
+        if meta is None or not self.training.get("view") or not meta.get("dir"):
+            return None
+        return read_regular(Path(self.training["view"]) / meta["dir"] / "instruction.md", limit=200_000)
 
     def update_task(self, id: str, spec: dict) -> dict:
         with self.lock:
@@ -249,9 +305,11 @@ class Harness:
                                 "name": name})
             v = len(entry["versions"]) + 1
             version = self._write(name, v, given, f"update of {old['id']}")
+            version["warnings"] = lint_probe(given, self._base_instruction(given["base_task"]))
             entry["versions"].append(version)
             entry["active"] = v
-        return {"id": version["id"], "version": v, "replaces": old["id"]}
+        return {"id": version["id"], "version": v, "replaces": old["id"],
+                **({"warnings": version["warnings"]} if version["warnings"] else {})}
 
     def retire_task(self, id: str, reason: str = "") -> dict:
         with self.lock:
@@ -796,8 +854,9 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         root = ctx.workspace.scratch / "explore"
         if root.exists():
             shutil.rmtree(root)
-        for sub in ("skill", "evidence", "launches", "train", "task-info"):
+        for sub in ("skill", "evidence", "launches", "train", "task-info", "skills"):
             (root / sub).mkdir(parents=True)
+        self._skills = self._learner_skills(ctx)
         (root / "skill" / Path(name).name).write_text(skill)
         if self.tools_on:                                   # the tools as they are, for the learner to edit
             (root / "adapter").mkdir()
@@ -888,17 +947,18 @@ class SkillOptExploreEvolver(SkillOptEvolver):
             # The read-only folders are bound beside /w and linked from it: a bind inside /w would be covered by the
             # session's own writable bind of its workspace.
             from hermit.sandbox import Bind
-            for name in ("train", "task-info"):
+            for name in ("train", "task-info", "skills"):
                 (root / name).rmdir()
                 (root / name).symlink_to(f"/{name}")
             box = ctx.sandbox.view(binds=[Bind(root, "/w", True), Bind(view, "/train"),
-                                          Bind(ctx.workspace.task_info, "/task-info")],
+                                          Bind(ctx.workspace.task_info, "/task-info"), Bind(self._skills, "/skills")],
                                    layout=(root, "/w"), framework=False)
             environment = placed(root, box)
         else:                                  # nothing confines the session (the run's sandbox off): copies
             shutil.copytree(view, root / "train", dirs_exist_ok=True)
             if ctx.workspace.task_info.is_dir():
                 shutil.copytree(ctx.workspace.task_info, root / "task-info", dirs_exist_ok=True)
+            shutil.copytree(self._skills, root / "skills", dirs_exist_ok=True)
             environment = placed(root, ctx.sandbox)
         usage, prompts = [], []
         try:
@@ -920,6 +980,23 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         if result.extra.get("login_failed"):
             raise LoginFailed(f"learner {backend}: {result.extra.get('failure')}")
         return result, usage, prompts
+
+    def _learner_skills(self, ctx) -> Path:
+        """The learner's skills, shown read-only at /w/skills: write-task (how to write a probe, with templates) and,
+        with `probe_guide`, the benchmark's own guide as probe-guide.md."""
+        place = ctx.workspace.scratch / "learner_skills"
+        if place.exists():
+            shutil.rmtree(place)
+        shutil.copytree(Path(__file__).resolve().parent / "skills", place,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        guide = ctx.params.get("probe_guide")
+        if guide:
+            path = Path(str(guide)).expanduser()
+            path = path if path.is_absolute() or ctx.base is None else Path(ctx.base) / path
+            if not path.is_file():
+                raise ValueError(f"evolver.params.probe_guide: no file {path}")
+            shutil.copyfile(path, place / "probe-guide.md")
+        return place
 
     @staticmethod
     def _again(harness: "Harness") -> str | None:
@@ -1037,6 +1114,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                   "originals": harness.cap - harness.reserve,
                   "remaining": ", ".join(ctx.progress.remaining) or "(none: every training task has run this epoch)",
                   "tools": TOOLS_TEXT if self.tools_on else "",
+                  "guide": ("`skills/probe-guide.md` is this benchmark's guide to probes: read it too."
+                            if (self._skills / "probe-guide.md").is_file() else ""),
                   "seeded": (f"This step's batch already holds {len(seeded)} tasks the Trainer ran first "
                              f"(evidence/step_{ctx.progress.step:04d}/); your cap counts them.") if seeded else "",
                   "kind": ("tasks in their own environments (Harbor task directories): a written task's check runs "

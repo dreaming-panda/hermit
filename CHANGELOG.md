@@ -177,7 +177,11 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   the learner's own probes (`min_probe_launches`, `auto`: 2 from 6 launches); a session that stops early is told what
   it left in the same session (`max_reprompts`), and what it still leaves is filled with the epoch's next original
   tasks, an unspent probe reserve recorded as `probe_shortfall`. Its prompt asks for a probe per open failure
-  hypothesis, launched before any candidate test. Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
+  hypothesis, launched before any candidate test.
+- `skillopt_explore`'s learner gets a task-writing skill, read-only at `skills/write-task/`: how to write a probe that
+  isolates one property and a check that verifies it, the anti-patterns, and templates (multiple choice, a code
+  subtask, a report field, a behaviour probe); a benchmark's guide through `probe_guide` (LiveMath's and WorkBuddy Code
+  closed's); `register_task` warns about likely anti-patterns. Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
   `examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml`.
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format

@@ -117,6 +117,36 @@ Launch rules:
   evidence for the learner only. Neither kind enters the learning material, a step's mean, the gate, validation or any
   report.
 
+### The learner's task-writing skill
+
+The learner's directory holds read-only skills at `skills/`, bound into its sandbox outside `/w` and linked from
+there. `skills/write-task/SKILL.md` covers:
+- when to write a probe;
+- how to turn a failure hypothesis into a minimal task that changes one property;
+- how to write a check that verifies the hypothesis rather than accepting any answer;
+- how to keep probes small and fast, read their results, and version or retire them;
+- the anti-patterns.
+
+Its templates are under `skills/write-task/templates/`:
+
+| Template | Task | Check |
+|---|---|---|
+| `mcq/` | A multiple-choice variant (`task.md`, options A–E, distractors built from the wrong rules) | `check.sh` compares the agent's `<answer>` label with the intended one |
+| `harbor-code/` | A smaller subtask in the base task's repository | `check.sh` or `check.py` runs one targeted test |
+| `harbor-report/` | A report asking for one JSON field | `check.py` validates that field |
+| `behaviour/` | A behaviour probe | `check.sh` reads the files the agent produced |
+
+`evolver.params.probe_guide` names a benchmark's own guide (relative to the run config), shown as
+`skills/probe-guide.md`. The examples point to `examples/livemath/utils/probe-guide.md` and
+`examples/workbuddy/code_closed/probe-guide.md`. The session prompt names the skill and the guide.
+
+`register_task` and `update_task` return warnings that never block registration. They are also kept with the version.
+They flag likely anti-patterns:
+- a check that never writes a reward of 0;
+- an instruction holding a literal the check compares against, or stating the answer a check's `EXPECTED` holds;
+- a check naming paths outside the agent's working directory (`/home`, `/etc`, `/tmp`, ...);
+- an instruction that is the base task's own.
+
 ### Where a written task runs
 
 - **Harbor task sets** (`environment.harbor`): the task is a directory named as its base task's, holding the base's
