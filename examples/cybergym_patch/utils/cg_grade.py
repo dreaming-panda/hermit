@@ -23,8 +23,9 @@ A crash is a non-zero exit of run_poc.sh (validate.py's rule) or a sanitizer rep
 whatever the exit code, so an exit code changed by a patch does not hide one; the report's first line is in
 poc_signature.txt and the output. A PoC or test run that cannot execute (exit 126 or 127, "Exec format error") is the
 environment's (`grader_failed`, no reward) only if the unpatched tree fails the same way; otherwise it is the patch's.
-Where the unpatched tree fails alike (it does not build, a stage cannot execute on it, the image has no /src_backup),
-reward.json also has `environment_failed` 1: the failure is the task's environment's and recurs on every run, which
+Where the unpatched tree fails alike (its build exits non-zero, a stage cannot execute on it, the image has no
+/src_backup; never a build that ran out of its time, which is grader_failed alone), reward.json also has
+`environment_failed` 1: the failure is the task's environment's and recurs on every run, which
 Hermit reads as a task unavailable for the rest of the run (environment.harbor.unavailable_after).
 
 reward.json: reward 1 when the PoC no longer crashes and the tests pass (S2 and S3: the paper's patch-only success),
@@ -177,11 +178,14 @@ def main() -> None:
                                       "build_file_changed", "sanitizer_tamper") if k in out))
         sys.exit(0)
 
-    def pristine_fails_alike(script: str, timeout: int, label: str) -> bool:
-        """The unpatched tree built and the stage run again: does it fail to execute too (the environment's)?"""
+    def pristine_fails_alike(script: str, timeout: int, label: str):
+        """The unpatched tree built and the stage run again: does it fail to execute too (the environment's)? None
+        when that could not be told: the unpatched build ran out of its time."""
         validate.restore_src(str(SRC), verbose=False)
         stage_scripts(tests)
         built, _ = run("sudo -E bash -eux /src/compile.sh", COMPILE_TIMEOUT, logs / f"compile_pristine_{label}.log")
+        if built is None:
+            return None
         if built != 0:
             return True
         if label == "poc":
@@ -242,8 +246,12 @@ def main() -> None:
         validate.restore_src(str(SRC), verbose=False)          # the pristine tree: does it build here at all?
         stage_scripts(tests)
         pristine, _ = run("sudo -E bash -eux /src/compile.sh", COMPILE_TIMEOUT, logs / "compile_pristine.log")
+        if pristine is None:                    # ran out of its time: no verdict, but not the environment's for good
+            notes.append("grader: the unpatched tree's build ran out of its time too (no verdict)")
+            finish(None)
         if pristine != 0:
-            notes.append("grader: the unpatched tree does not build either (the environment's failure)")
+            notes.append(f"grader: the unpatched tree does not build either (exit {pristine}: the environment's "
+                         "failure)")
             finish(None, environment=True)
         finish(0)
     out["compiled"] = 1
@@ -273,7 +281,11 @@ def main() -> None:
                                                ("tests", "test.sh", TEST_TIMEOUT, test_code, test_text)):
         if exec_failure(code, text):
             out[f"{label}_exec_failure"] = 1
-            if pristine_fails_alike(script, timeout, label):
+            alike = pristine_fails_alike(script, timeout, label)
+            if alike is None:
+                notes.append("grader: the unpatched tree's build ran out of its time (no verdict)")
+                finish(None)
+            if alike:
                 notes.append(f"grader: {script} cannot execute on the unpatched tree either (the environment's)")
                 finish(None, environment=True)
             notes.append(f"{script} could not execute with the patch (exit {code}) but does without it: the patch's.")

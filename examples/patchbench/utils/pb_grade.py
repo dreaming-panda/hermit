@@ -32,8 +32,9 @@ stage's flag, `partial` (the mean of PoC, security and semantic validation) and 
 `verify` and `unittest` run only when the first stages pass (they cannot change the verdict otherwise), unless
 PATCHBENCH_GRADE_ALL=1. A grader that cannot grade (the snapshot, the corpus, a repository not where PatchBench finds
 it, the unpatched tree not building either) writes no `reward` (grader_failed): Hermit counts that trial as
-infrastructure, not as a 0. Where the cause is the task's environment and runs no better again (the unpatched tree
-does not build either; a task converted without its corpora, convert.py --skeleton) it also writes
+infrastructure, not as a 0. Where the cause is the task's environment and runs no better again (the unpatched tree's
+build exits non-zero, never a build that ran out of its time; a task converted without its corpora, convert.py
+--skeleton) it also writes
 `environment_failed` 1: Hermit then marks the task unavailable for the rest of the run instead of running it again
 (environment.harbor.unavailable_after).
 """
@@ -742,7 +743,14 @@ def grade():
         check = stage("build_only", t["poc"], env, workdir, user)
         restore(user)
         if b"vulpatch compile succeeded on attempt" not in check.stdout:
-            raise EnvironmentFailed("the unpatched repository does not build either: the environment, not the patch")
+            # only a build that ran and exited non-zero is the environment's for good (environment_failed); one that
+            # ran out of its time or filled its streams (returncode -1) may build on another run: grader_failed alone
+            if check.returncode in (0, -1):
+                raise GraderFailed("the unpatched repository's build did not finish (%s): no verdict"
+                                   % ("its time or streams ran out" if check.returncode == -1 else
+                                      "exit 0 without vulpatch's success line"))
+            raise EnvironmentFailed("the unpatched repository does not build either (exit %s): the environment, not "
+                                    "the patch" % check.returncode)
         replay = Proc(poc.stdout, poc.stderr, poc.returncode if poc.returncode else 1)
     else:
         give_corpus()
