@@ -50,7 +50,7 @@ import shutil
 from collections import defaultdict
 from pathlib import Path
 
-LAB_COMMIT = "580611b6a"                 # v1.4.0
+LAB_COMMIT = "580611b6af43152162546fffad8b0143938a397f"  # v1.4.0
 LAB_IMAGE = "ghcr.io/harveyai/lab-sandbox@sha256:13aaf4d0ba3fd0436a4f6a0793b3a35473bcc539bcbc079c977b47539e6ba1af"
 LAB_WHEEL = "https://github.com/harveyai/harvey-labs/releases/download/v1.4.0/lab_core-1.4.0-py3-none-any.whl"
 LAB_WHEEL_SHA256 = "11a49fc43257b489d67886344ae519b9e991c2197859d208d8974d90fb25eeda"
@@ -195,8 +195,9 @@ exec /opt/lab-grader/bin/python /tests/lab_grade.py /tests/task.json /workspace 
 
 
 def task_toml(tid: str, task: dict, allowlists: bool) -> str:
+    # the commit's short form in the metadata, as dataset.lock's tasks were written
     meta = {"lab_task": tid, "practice_area": tid.split("/")[0], "work_type": task.get("work_type") or "",
-            "n_criteria": len(task["criteria"]), "source": f"harvey-labs v1.4.0 ({LAB_COMMIT})"}
+            "n_criteria": len(task["criteria"]), "source": f"harvey-labs v1.4.0 ({LAB_COMMIT[:9]})"}
     lines = ['version = "1.0"', "", "[metadata]"]
     lines += [f"{k} = {json.dumps(v)}" for k, v in meta.items()]
     agent_net = ['network_mode = "allowlist"', f"allowed_hosts = {json.dumps(AGENT_HOSTS)}"] if allowlists else []
@@ -255,7 +256,7 @@ def main():
     import subprocess
     commit = subprocess.run(["git", "-C", str(lab), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
     if not commit.startswith(LAB_COMMIT):
-        raise SystemExit(f"{lab} is at {commit.strip() or head!r}, not v1.4.0 ({LAB_COMMIT})")
+        raise SystemExit(f"{lab} is at {commit.strip() or head!r}, not v1.4.0 ({LAB_COMMIT[:9]})")
     if a.command == "select":
         tids = select(lab)
         SUBSET.write_text("".join(t + "\n" for t in tids))

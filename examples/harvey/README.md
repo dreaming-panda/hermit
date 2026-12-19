@@ -6,6 +6,13 @@ documents. Each task is graded against its own rubric: pass/fail criteria (a med
 dates, clauses and issues the work product must get right, one LLM-judge call each. Here each task is a Harbor task in
 a Daytona sandbox, graded by LAB's own scorer with an open-weight judge on OpenRouter in place of LAB's.
 
+**Known limitations.** The grader runs in the agent's container (below), and on Daytona Tier 1-2 the agent can reach
+GitHub, where LAB's rubrics are public (see Network). Until both are closed, results need a transcript audit: for
+requests to LAB's repository or its rubrics, and for changes to the grader's files.
+
+**Upstream licence.** LAB is MIT-licensed (Copyright (c) 2026 Harvey AI); the tasks' documents, rubrics, prompts and
+skill scripts are LAB's.
+
 | | |
 |---|---|
 | Tasks | 100 of LAB's 2,010 (`subset.txt`): 4 from each of 25 practice areas, at most one a workflow |
@@ -36,7 +43,7 @@ python examples/harvey/utils/convert.py convert --lab ~/.cache/hermit/harvey-lab
 python -m hermit.harbor.dataset prepare examples/harvey/benchmark.yaml
 ```
 
-`convert.py` refuses a checkout that is not at v1.4.0 (`580611b6a`). Harbor here is 0.28 with Daytona's and Modal's
+`convert.py` refuses a checkout that is not at v1.4.0 (`580611b6af43152162546fffad8b0143938a397f`). Harbor here is 0.28 with Daytona's and Modal's
 clients, in a venv of its own (`~/.cache/hermit/harbor-venv-cloud`). The keys come from the environment:
 `OPENCODE_API_KEY` (the agent), `DAYTONA_API_KEY` (the sandboxes), `OPENROUTER_API_KEY` (the judge, passed to the
 verifier only).
@@ -55,6 +62,11 @@ each workflow; 4 tasks are drawn from each of the 25 areas with seed 42.
   `OUTPUT_DIR`; OpenCode 2.2.6 on PATH (npm's archive, sha256-checked); LAB's grader (the `lab_core` 1.4.0 wheel,
   sha256-checked, and its pinned dependencies) in a virtualenv of its own at `/opt/lab-grader`, so the agent's Python
   packages are the image's own.
+- **The grader is in the agent's image.** `/opt/lab-grader` is built into the image the agent runs in, the image runs
+  as root (`USER root`), and the verifier runs in the same sandbox after the agent's phase (no
+  `environment_mode = "separate"`). An agent could change the grader or its dependencies; nothing here checks for that,
+  so audit the transcripts for writes under `/opt/lab-grader` or `/tests`. The fix is a separate verifier, as
+  `../secrtl/` and `../cybergym_patch/` have: a fresh container that gets only `/workspace/output` as Harbor's artifact.
 - `instruction.md`: LAB's system prompt, edited for an agent outside LAB's harness (`PROMPT_EDITS`: OpenCode's `read`
   does not parse .docx, so `parse-doc` in `bash` does; nothing routes its writes to `output/`; no `task.json` in the
   sandbox; no `finish` tool, so LAB's finish guidance stays as an instruction), LAB's three skill manuals (with the
@@ -103,4 +115,9 @@ SkillOpt (`skillopt_opencode_go.yaml`): 20 training tasks, all in one step an ep
 of 8, at most 4 edits a step decaying to 2, a strict validation gate on the mean reward over the 10 validation tasks,
 from the second epoch the slow update (15 training tasks) and the meta skill. A rollout counts as a success, for the
 analysts and the slow update, when every criterion passes. The learner is the acting model, one text-only OpenCode
-session a call; the skill starts empty (the prompt-only template's `ADAPTER.md`).
+session a call; the skill starts empty (the prompt-only template's `ADAPTER.md`). It sets no time limit
+(`hours: null`: it runs its epochs to the end).
+
+There is no GEPA config here: only the baseline and SkillOpt were set up for LAB. One would follow
+`../secrtl/gepa_opencode_go.yaml` (GEPA's defaults, a hard stop in hours); note that each rollout's grading is paid
+judge calls.
