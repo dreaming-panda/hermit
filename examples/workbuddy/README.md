@@ -7,6 +7,7 @@ with no LLM judge, and each subset runs separately:
 | Folder | Tasks | Graded by | Split (2:1:7, seed 42) |
 |---|---|---|---|
 | `code/` | 80 repo-level Python tasks (bug fixes, features, refactors, ...) | the fraction of the task's hidden checks that pass (WorkBuddy's own verifier commands) | 24 / 8 / 48 |
+| `code_closed/` | `code/`'s 80 tasks with the agent's network closed: an allowlist its model's API alone joins (`patch_code_closed`) | as `code/` | the same 24 / 8 / 48 |
 | `security/` | 51 of its 60 tasks (black-box and white-box testing, exploitation, security operations, malware analysis, agent security; the 9 multi-step tasks set aside: Hermit's Harbor driver serves none) | the task's own grader (`tests/test.sh`) | 15 / 5 / 31 |
 
 The acting agent is OpenCode 2.2.6 in each task's Modal sandbox. Each folder has a `baseline_opencode_go.yaml` (no
@@ -15,7 +16,10 @@ changed in the tasks, and why:
 
 - OpenCode in each image;
 - Code's `test.sh` rebuilt from WorkBuddy's own verifier, whose release ships only a stub;
-- Security's reward named `reward` for Harbor.
+- Security's reward named `reward` for Harbor;
+- Code closed (`code_closed/`, `patch_code_closed`): the agent's phase reaches only its model's API, since a skill
+  learned with the release's public network fetched upstream fixes from raw.githubusercontent.com in 17 of 48 test
+  tasks (E13 Code); its data directory is a `cp -a` of Code's, then prepared (`code_closed/benchmark.yaml`).
 
 ## Data
 
