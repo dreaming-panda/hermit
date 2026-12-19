@@ -31,7 +31,7 @@ import shutil
 from hermit.agent.base import trajectory
 from hermit.agent.evolver.base import Evolver, ask, FinalResult, StepContext, StepResult
 from hermit.agent.evolver.dependencies import missing_dependency
-from hermit.task.verify import unscored_cause
+from hermit.common import unscored_cause
 
 
 def task_text(task: dict) -> str:
