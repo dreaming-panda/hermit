@@ -1,7 +1,7 @@
 # WorkBuddy Bench Code with SkillOpt, the agent's network closed (benchmark.yaml: only its model's API): the setting of
 # ../code/skillopt_opencode_go.yaml (24 train, 8 validation, 48 test; the paper's SkillOpt hyperparameters; OpenCode
 # 2.2.6 with DeepSeek V4.1 Flash on OpenCode Go acting and learning), on the closed task set, so that it compares with
-# gepa_opencode_go.yaml and baseline_opencode_go.yaml here (E13 Code's agent had the public network).
+# gepa_opencode_go.yaml and baseline_opencode_go.yaml here (earlier Code runs gave the agent the public network).
 #
 #   python -m hermit.harbor.dataset prepare examples/workbuddy/code_closed/benchmark.yaml
 #   hermit train --config examples/workbuddy/code_closed/skillopt_opencode_go.yaml        # again to resume

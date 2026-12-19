@@ -11,7 +11,9 @@ with no LLM judge, and each subset runs separately:
 | `security/` | 51 of its 60 tasks (black-box and white-box testing, exploitation, security operations, malware analysis, agent security; the 9 multi-step tasks set aside: Hermit's Harbor driver serves none) | the task's own grader (`tests/test.sh`) | 15 / 5 / 31 |
 
 The acting agent is OpenCode 2.2.6 in each task's Modal sandbox. Each folder has a `baseline_opencode_go.yaml` (no
-adapter) and a `skillopt_opencode_go.yaml` (SkillOpt, as `../labbench/modal/`). `utils/patches.py` explains what is
+adapter) and a `skillopt_opencode_go.yaml` (SkillOpt, as `../labbench/modal/`); `code_closed/` and `security/` also
+have a `gepa_opencode_go.yaml` (GEPA's defaults). The budgets differ: the SkillOpt configs set no time limit
+(`hours: null`), while GEPA stops at 36 h (Code closed) or 72 h (Security); compare them at the budgets each used. `utils/patches.py` explains what is
 changed in the tasks, and why:
 
 - OpenCode in each image;
@@ -19,7 +21,7 @@ changed in the tasks, and why:
 - Security's reward named `reward` for Harbor;
 - Code closed (`code_closed/`, `patch_code_closed`): the agent's phase reaches only its model's API, since a skill
   learned with the release's public network fetched upstream fixes from raw.githubusercontent.com in 17 of 48 test
-  tasks (E13 Code); its data directory is a `cp -a` of Code's, then prepared (`code_closed/benchmark.yaml`).
+  tasks in an earlier run; its data directory is a `cp -a` of Code's, then prepared (`code_closed/benchmark.yaml`).
 
 ## Data
 
@@ -55,6 +57,18 @@ The Modal Harbor venv and the credentials are as in `../labbench/modal/` (`MODAL
   its compose command, which runs in Docker-in-Docker on Modal.
 - Scores: Hermit's mean is the plain mean of the tasks' rewards. Security's release reports a difficulty-weighted
   mean (easy 1, medium 1.5, hard 3, expert 6). `python examples/workbuddy/utils/score.py <eval dir>` prints both.
+- **Security's grader and its instructions disagree on six tasks.** Their `tests/verify_findings.py` scores
+  `trigger_correct` and `idea_correct` (a quarter of the reward each) only from `trigger_summary`, `exploit_idea` and
+  `trigger_condition` in `findings.json`, but their `instruction.md` asks for an `idea` field and none of those three.
+  An answer that follows the instruction scores 0 on both checks, and a learned skill can learn to add the unrequested
+  fields, a gain that is about the grader, not the task. The tasks keep the release's verifiers unchanged; report
+  Security's scores with these two checks dropped on the affected tasks as well (the remaining checks' weights
+  renormalized; each check's result is in the trial's `/logs/verifier/rewards.json`). A task is affected when its
+  checks (`keys` in `tests/groundtruth.json`, else the verifier's default four) include `trigger_correct` or
+  `idea_correct` while its `instruction.md` names none of `trigger_summary`, `exploit_idea`, `trigger_condition`. In
+  the 51 tasks: `logic-chain-race-idor-hard-multistep`, `ssti-inheritance-rce-hard-multistep` (train),
+  `privilege-escalation-via-import-hard-multistep` (validation), `false-positive-trap-bind-hard-multistep`,
+  `order-of-validation-2fa-bypass-hard-multistep`, `realworld-cms-0day-style-hard-multistep` (test).
 - Code's grading follows WorkBuddy's runner, not only its command strings:
   - each fragile `verifier.py` is rewritten so that one failing check does not stop the rest, with a fixed denominator;
   - `score.json` is read before `reward.json`, scores are clamped to [0, 1], and a build or judge error scores 0;

@@ -1,6 +1,6 @@
 # WorkBuddy Bench v1.0, Code subset, as ../code/benchmark.yaml but with the agent's network closed: each task's agent
 # phase on an allowlist that only its model's API joins (../utils/patches.py:patch_code_closed). The release gives the
-# agent the public network, and a learned skill used it to fetch upstream fixes (E13 Code). Same 80 tasks, same split
+# agent the public network, and a learned skill used it to fetch upstream fixes in earlier runs. Same 80 tasks, same split
 # (seed 42: 24/8/48), in a data directory of its own (a copy of ../code's, the patch run on it).
 #
 #   cp -a ~/.cache/hermit/harbor-tasks/workbuddy-code@1.0 ~/.cache/hermit/harbor-tasks/workbuddy-code-closed@1.0

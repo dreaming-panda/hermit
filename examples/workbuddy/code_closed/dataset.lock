@@ -4,7 +4,7 @@
   "ref": "workbuddy-code@1.0",
   "patch": {
    "hook": "../utils/patches.py:patch_code_closed",
-   "sha256": "f15bc37b7aa5261e3261a3be9dfe47e9e63d29b0b47288d0d0f4a6d356228db0",
+   "sha256": "8a5b2df304a718006fdfeae71d2871c40e8809f3b68c292bca4842c39f57ec3e",
    "said": "Dockerfile: 0 with OpenCode 2.2.6, 80 already; families: pytest_injected 22, repo_understanding 4, script_verifier 54; verifier.py rewritten (resilience): 23; scorers staged: 22; files written: 0; compose removed: 0; WorkBuddy a4ef69ca06; agent network closed: 80, 0 already"
   }
  },

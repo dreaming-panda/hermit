@@ -419,7 +419,7 @@ def patch_code_closed(tasks: Path) -> str:
     """patch_code, then each task's agent phase on an allowlist with no host of its own, so the agent reaches only
     its model's API (Hermit adds those hosts: harbor.py, allowed_hosts). The release gives the agent the public
     network ([environment] network_mode = "public", no [agent] setting), and a SkillOpt skill learned on it fetched
-    the upstream project's fix from raw.githubusercontent.com in 17 of 48 test tasks (E13 Code): with the network
+    the upstream project's fix from raw.githubusercontent.com in 17 of 48 test tasks (an earlier run with the open network): with the network
     closed, a gain is the agent's own work. Build and grading keep the task's network. Idempotent."""
     note = patch_code(tasks)
     closed = already = 0

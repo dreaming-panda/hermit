@@ -4,7 +4,7 @@
   "ref": "workbuddy-sec@1.0",
   "patch": {
    "hook": "../utils/patches.py:patch_security",
-   "sha256": "f15bc37b7aa5261e3261a3be9dfe47e9e63d29b0b47288d0d0f4a6d356228db0",
+   "sha256": "8a5b2df304a718006fdfeae71d2871c40e8809f3b68c292bca4842c39f57ec3e",
    "said": "multi-step set aside: 9; Dockerfile: 0 with OpenCode 2.2.6, 51 already; test.sh: 0 wrapped, 51 already"
   }
  },

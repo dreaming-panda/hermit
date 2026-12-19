@@ -1,9 +1,9 @@
-# WorkBuddy Bench Security with GEPA in Modal CPU sandboxes, on par with skillopt_opencode_go.yaml (E13): the same 51
+# WorkBuddy Bench Security with GEPA in Modal CPU sandboxes, on par with skillopt_opencode_go.yaml: the same 51
 # tasks and split (15 train, 5 validation, 31 test, stratified by category), empty start, OpenCode 2.2.6 with DeepSeek
 # V4.1 Flash on OpenCode Go acting and learning, each task's own limits and network (agent allowlist), 4 epochs; GEPA's
 # defaults in place of SkillOpt (minibatches of 3: 20 steps). The tasks keep the release's verifiers, including the
-# idea/trigger_summary mismatch E13 exploited, so both methods meet the same grader; both are to be rescored with it
-# neutralized.
+# idea/trigger_summary mismatch (../README.md, Notes), so both methods meet the same grader; report
+# both with the two affected checks dropped as well.
 #
 #   hermit train --config examples/workbuddy/security/gepa_opencode_go.yaml        # again to resume
 #   hermit eval  --config examples/workbuddy/security/gepa_opencode_go.yaml --adapter final
