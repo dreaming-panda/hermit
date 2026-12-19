@@ -11,11 +11,12 @@ import traceback
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from hermit.agent.evolver.methods.skillopt_explore.evolver import SkillOptExploreEvolver
 from hermit.trainer import probes
 from hermit.trainer.trainer import Trainer
-from test_optimizer_evolvers import KINDS, ScriptedModel, make_run
+from test_optimizer_evolvers import KINDS, TEMPLATE, ScriptedModel, make_run
 
 TRAIN = [f"t{i:02d}" for i in range(8)]
 HIDDEN = [f"t{i:02d}" for i in range(8, 16)]          # validation and test
@@ -423,3 +424,137 @@ def test_a_launch_whose_environment_failed_is_given_back(tmp_path):
     assert [r["status"] for r in out["results"]] == ["infra", "ok"]
     assert out["launches_left"] == 1 and harness.budget()["given_back_infra"] == 1
     assert harness.launch(task_ids=["t00"])["launches_left"] == 1         # infra again: given back again
+
+
+# ---------- the acting agent's tools (skill-tools template) ----------
+
+SKILL_TOOLS = Path(__file__).resolve().parents[3] / "hermit" / "adapter" / "templates" / "skill_tools"
+TOOL_PIPELINE = '''
+from pathlib import Path
+from hermit.task import RunOutput
+
+def run(task, adapter):
+    root = Path(adapter) if adapter else None
+    text = (root / "ADAPTER.md").read_text() if root else ""
+    name = "rule_" + task["kind"].lower()
+    exports = (root / "exports.yaml").read_text() if root and (root / "exports.yaml").is_file() else ""
+    tool = root is not None and (root / "tools" / (name + ".py")).is_file() and name in exports
+    answer = "done" if f"RULE_{task['kind']}" in text or tool else "unsure"
+    return RunOutput(output=answer, messages=[{"role": "user", "content": task["question"]},
+                                              {"role": "assistant", "content": answer}], cost_usd=0.0, tokens=0)
+'''
+
+
+def tool_code(kind: str, body: str = "") -> str:
+    return f"def rule(text: str) -> dict:\n{body or '    return {}'.format(chr(123) + repr('rule') + ': ' + repr(kind) + chr(125))}\n"
+
+
+def tool_edit(action: str, name: str, **more) -> dict:
+    base = {"action": action, "name": name, "rationale": f"{name}: the agent misses this rule"}
+    if action == "add":
+        base.update(function="rule", description=f"The rule for {name}.", sample_input={"text": "x"},
+                    input_schema={"type": "object", "properties": {"text": {"type": "string"}},
+                                  "required": ["text"], "additionalProperties": False},
+                    output_schema={"type": "object", "properties": {"rule": {"type": "string"}},
+                                   "required": ["rule"]})
+    return {**base, **more}
+
+
+def write_tools(root: Path, edits: list, files: dict) -> None:
+    for name, code in files.items():
+        (root / "adapter" / "tools" / f"{name}.py").write_text(code)
+    (root / "tool_edits.json").write_text(json.dumps({"tools": edits}))
+
+
+def test_the_learner_adds_updates_and_removes_the_agents_tools(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    seen = {}
+
+    def script(tools, root, prompt, step):
+        assert "## The agent's tools" in prompt and "check_tools" in tools
+        if step == 1:
+            write_tools(root, [tool_edit("add", "rule_alpha")], {"rule_alpha": tool_code("ALPHA")})
+            seen["check"] = tools["check_tools"]()
+            out = tools["launch"](task_ids=["t00"], skill="candidate")["results"][0]
+            seen["candidate"] = out["reward"]                  # the candidate runs with its tool
+        elif step == 2:
+            assert (root / "adapter" / "tools" / "rule_alpha.py").is_file()       # the accepted tool, to edit
+            write_tools(root, [tool_edit("update", "rule_alpha", description="ALPHA's rule, sharper."),
+                               tool_edit("add", "rule_beta")], {"rule_beta": tool_code("BETA")})
+        elif step == 3:
+            write_tools(root, [tool_edit("remove", "rule_beta")], {})          # worse on validation: rejected
+        tools["launch"](task_ids=["t00", "t01", "t02", "t03"])
+        (root / "edits.json").write_text(json.dumps({"edits": []}))
+    cli, calls = session(script)
+    monkeypatch.setattr(SkillOptExploreEvolver, "_cli", staticmethod(cli))
+    config = make_run(tmp_path, "skillopt_explore", {**PARAMS, "total_steps": 0, "use_slow_update": False,
+                                                     "use_meta_skill": False})
+    (tmp_path / "pipeline.py").write_text(TOOL_PIPELINE)
+    config.data["template"] = str(SKILL_TOOLS)
+    trainer = Trainer(config, log=lambda *_: None)
+    trainer.llm = ScriptedModel()
+    trainer.train()
+    assert not [c["error"] for c in calls if "error" in c]
+    assert seen["check"]["problems"] == [] and seen["check"]["smoke"] == {"rule_alpha": None}
+    assert seen["candidate"] == 1.0
+    rundir = tmp_path / "runs" / "skillopt_explore-toy"
+    state = json.loads((rundir / "workspace" / "state" / "skillopt.json").read_text())
+    actions = [(h["step"], h["action"], [(c["action"], c["name"]) for c in (h.get("tools") or {}).get("changes", [])])
+               for h in state["history"]]
+    assert actions[0] == (1, "accept_new_best", [("add", "rule_alpha")])
+    assert actions[1] == (2, "accept_new_best", [("update", "rule_alpha"), ("add", "rule_beta")])
+    assert actions[2][1] == "reject" and actions[2][2] == [("remove", "rule_beta")]
+    final = rundir / "checkout"
+    assert sorted(p.name for p in (final / "tools").iterdir()) == ["PROVENANCE.json", "rule_alpha.py", "rule_beta.py"]
+    exports = yaml.safe_load((final / "exports.yaml").read_text())
+    assert [t["name"] for t in exports["tools"]] == ["rule_alpha", "rule_beta"]
+    assert exports["tools"][0]["description"] == "ALPHA's rule, sharper."
+    history = json.loads((final / "tools" / "PROVENANCE.json").read_text())["rule_alpha"]["history"]
+    assert [h["action"] for h in history] == ["add", "update"] and history[0]["step"] == 1
+    assert "hermit-tools:" in (final / "ADAPTER.md").read_text()
+    from hermit.spec import check_spec
+    assert check_spec(final, SKILL_TOOLS, deploy=False).passed
+
+
+def test_a_tool_change_is_checked_before_it_is_taken(tmp_path):
+    from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+    scan = learned.scanner(SKILL_TOOLS)
+    good = {**tool_edit("add", "ok"), "code": tool_code("ALPHA")}
+    new, taken, problems = learned.apply({}, [good], 1, scan)
+    assert problems == [] and [c["name"] for c in taken] == ["ok"]
+    for edit, why in (({"input_schema": {"type": "string"}}, "input_schema is no valid"),
+                      ({"output_schema": {"type": "object", "properties": {"a": {"type": 3}}}}, "output_schema"),
+                      ({"sample_input": {"text": 3}}, "sample_input does not fit"),
+                      ({"function": "missing"}, "not a top-level function"),
+                      ({"code": "import socket\ndef rule(text):\n    return {}\n"}, "imports socket"),
+                      ({"code": "def rule(text):\n    return {'x': open('/tests/answer').read()}\n"}, "names a path"),
+                      ({"code": "def rule(text):\n    return {'x': open('../solution/s.sh').read()}\n"}, "names a path"),
+                      ({"code": "import subprocess\ndef rule(text):\n    return {}\n"}, "imports subprocess"),
+                      ({"rationale": ""}, "rationale")):
+        _, taken, problems = learned.apply({}, [{**good, **edit}], 1, scan)
+        assert not taken and any(why in p for p in problems), (edit, problems)
+    _, _, problems = learned.apply(new, [{**good}], 2, scan)
+    assert any("exists already" in p for p in problems)
+    _, _, problems = learned.apply({}, [tool_edit("remove", "ghost")], 2, scan)
+    assert any("no learned tool" in p for p in problems)
+    # the import and the smoke call, in a sandbox (here unconfined: the sandbox is off)
+    adapter = tmp_path / "adapter"
+    shutil.copytree(SKILL_TOOLS, adapter)
+    bad = {"broken": {**new["ok"], "code": "import no_such_module\ndef rule(text):\n    return {}\n"},
+           "raises": {**new["ok"], "code": "def rule(text):\n    raise RuntimeError('boom')\n"},
+           "shape": {**new["ok"], "code": "def rule(text):\n    return {'other': 1}\n"},
+           "ok": new["ok"]}
+    learned.install(adapter, bad)
+    out = learned.smoke(adapter, bad, tmp_path / "work", None)
+    assert out["ok"] is None
+    assert "No module named 'no_such_module'" in out["broken"] and "boom" in out["raises"]
+    assert "does not fit output_schema" in out["shape"]
+
+
+def test_a_tool_less_template_is_left_as_it_was(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    _, calls, rundir, _ = run(tmp_path, monkeypatch, launch_kinds)
+    assert "## The agent's tools" not in calls[0]["prompt"]
+    assert "hermit-tools" not in (rundir / "checkout" / "ADAPTER.md").read_text()
+    assert not (rundir / "checkout" / "tools").exists()
+    assert (rundir / "checkout" / "exports.yaml").read_text() == (TEMPLATE / "exports.yaml").read_text()

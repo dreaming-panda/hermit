@@ -16,7 +16,8 @@ Select `evolver.name: skillopt_explore`, provide `data.val` (the gate) and the r
 slow update, meta skill and the fallback reflection), and give the learner session a CLI with `backend`, `model` and
 `login` (as the [OpenCode](agent.md) Evolver). The examples are
 `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml` (LiveMath, local tasks in bubblewrap) and
-`examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml` (Harbor tasks on Modal).
+`examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml` (Harbor tasks on Modal). On LiveMath,
+`run_opencode_go_clean_tools.yaml` also learns the agent's tools ([below](#the-agents-tools)).
 
 ## A step
 
@@ -76,6 +77,7 @@ the session. That batch counts against the step's cap, so the learner can then l
 | `launch(task_ids, skill)` | Runs original training ids and registry ids together, concurrently, with `skill: current` or `candidate` (the skill with `edits.json` applied) |
 | `read_trajectory(handle)` | A launched run's trajectory, or a file under `evidence/`, in slices |
 | `budget()` | Launches left this step, the cap, and the run's remaining budget |
+| `check_tools()` | With a template that has tools: checks the tool changes in `tool_edits.json` (below) |
 
 A written task is a training task's environment with a new instruction and a check the learner wrote. The check is the
 task's only verifier: it runs after the agent and writes `{"reward": 0 or 1, "feedback": ...}` to `$PROBE_REWARD`. A
@@ -118,6 +120,55 @@ Launch rules:
   After the agent, the check runs in a sandbox of its own (no network; only its directory writable) with
   `$PROBE_OUTPUT` (the agent's answer), `$PROBE_WORKSPACE` (the agent's workspace, read-only, when the agent reports
   one) and `$PROBE_REWARD`.
+
+## The agent's tools
+
+With the `skill-tools@1.0` template (`hermit/adapter/templates/skill_tools`), the learner can also change the acting
+agent's tools. In this template, `ADAPTER.md` is the context, as in prompt-only. Each tool is a Python function in
+`tools/<name>.py`, declared in `exports.yaml` with a name, description, entrypoint, JSON Schemas and annotations, and
+served to the agent beside the context by Hermit's tool server. `learn_tools: auto` (the default) turns this on
+exactly when the template lets `tools/*.py` be learned. With `prompt-only@1.0` nothing changes: no tool files, no
+prompt section, and the same text.
+
+**Proposing a change.** The learner's directory holds a working copy of the current tools (`adapter/exports.yaml`,
+`adapter/tools/`). It writes a tool's code in `adapter/tools/<name>.py` and lists each change in `tool_edits.json`:
+`{"tools": [{action: add | update | remove, name, function, description, input_schema, output_schema,
+sample_input, annotations?, rationale}]}`. An update gives only the fields it changes, and a remove gives its name and
+rationale. Files it changes without listing them are ignored. `check_tools()` checks the changes as they would be
+taken. `launch(..., skill="candidate")` runs the candidate adapter, which is the text edits plus the tool changes.
+
+**Checks before the gate.** These run on every change, and again before a candidate launch:
+- the name is free for an add, or a learned tool for an update or remove (the template's own tools outside `tools/`
+  cannot be touched);
+- the function is defined in the file;
+- the description is at most 2,000 characters and the code at most 64 KiB, with at most 8 tools;
+- both schemas are valid JSON Schemas of objects, and the sample input fits the input schema;
+- the template's static rules (`.hermit/check.py` `scan`, also run by `check_spec`) find no network or process module
+  (socket, ssl, http, urllib, requests, httpx, aiohttp, subprocess, multiprocessing, ctypes, ...), no `eval`, `exec`,
+  `__import__` or `os.system`/`popen`/`exec*`/`spawn*`/`fork`, and no string that is an absolute path, a `..` path,
+  or that names `tests/`, `solution/`, `/logs` or `.hermit`;
+- an import and a call of the tool with its sample input succeed in a sandbox (no network, the adapter read-only, a
+  scratch directory the only writable place, 30 s, the run's Python: that of the tool server Hermit starts for a
+  local agent). The result must be a JSON object that fits the output schema, at most 64 KiB.
+
+A change that fails is left out, with its problems recorded and shown by `check_tools`. At rollout time a tool runs
+inside the acting agent's sandbox, as every adapter tool does.
+
+**The update path.** A step's tool changes form one atomic edit of SkillOpt's patch. The skill text carries a marker
+line, `<!-- hermit-tools: <digest> -->`, naming its tool set, which is kept in `explore.tool_sets` of the state. A
+skill with other tools is therefore another skill to SkillOpt, for its validation cache, gate, current and best skill.
+That one edit is never ranked out: it takes one place of the step's learning rate, and the text edits are ranked by
+SkillOpt's `rank_and_select` into the rest. Writing a skill into an adapter (the candidate for `check_spec` and the
+paired validation gate, the slow update's runs, the skill handed back, `finalize`) writes its tools with it. A
+rejected candidate's tools are therefore discarded, and the final adapter carries the best skill's tools.
+- Each tool's provenance (the step, action and rationale of every change, its sample input) is in
+  `tools/PROVENANCE.json` of every adapter that holds it.
+- The step's changes are in the step record (`tools` in the history entry, `launches.tools`).
+
+**Limits.** Tools reach an agent that serves adapter tools on this machine: the built-in CLI agents in the task
+sandbox, as on LiveMath. A Harbor task's own environment does not serve them yet, so the workspace agent refuses an
+adapter's tools there. Use `prompt-only@1.0` for Harbor task sets. The skill-tools template starts from its own
+empty skill, so it cannot take a prompt-only seed adapter as `start_from`.
 
 ## Records
 

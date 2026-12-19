@@ -44,6 +44,7 @@ METHODS = {
     "opro": ["hermit/agent/evolver/methods/opro/*", "examples/*/opro/*"],
     "optimizers": ["hermit/agent/evolver/methods/gepa/*", "hermit/agent/evolver/methods/skillopt/*",
                    "hermit/agent/evolver/methods/skillopt_explore/*",
+                   "hermit/adapter/templates/skill_tools/*",
                    "examples/*/gepa/*", "examples/*/skillopt/*", "examples/*/skillopt_explore/*"],
     "reharness": ["hermit/agent/evolver/methods/reharness/*", "hermit/adapter/templates/reharness/*",
                   "examples/*/reharness/*"],

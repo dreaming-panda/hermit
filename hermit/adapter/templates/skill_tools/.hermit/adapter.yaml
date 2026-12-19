@@ -1,0 +1,22 @@
+# A skill document and the acting agent's tools: ADAPTER.md is the agent's context, and each tool is a Python function
+# in tools/<name>.py declared in exports.yaml, served to the agent beside the context (hermit.runtime.mcp_server). A
+# learner may rewrite the skill and add, change or remove tools; the check below keeps every tool inside tools/ and
+# within the safety rules a tool of this template follows (docs/methods/skillopt_explore.md#tools).
+template:
+  id: skill-tools
+  version: "1.0"
+  contract: "2"
+  name: Skill and tools
+structure:
+  learnable:
+    - path: ADAPTER.md
+      format: {text: true, max_bytes: 40000}
+    - path: exports.yaml
+      format: {text: true, max_bytes: 60000}
+    - path: tools/*.py
+      format: {text: true, max_bytes: 65536, max_files: 8}
+    - path: tools/PROVENANCE.json
+      format: {text: true, max_bytes: 200000}
+  fixed:
+    - README.md
+check: .hermit/check.py:check

@@ -71,6 +71,26 @@ from hermit.agent.evolver.methods.skillopt.evolver import (STOPPED, SkillOptEvol
 from hermit.common import unscored_cause
 
 OPS = ("append", "insert_after", "replace", "delete")
+TOOLS_TEXT = """## The agent's tools
+
+Besides the skill, you can give the agent tools: Python functions it calls during a task, served beside the skill.
+`adapter/exports.yaml` and `adapter/tools/` are a working copy of the current tools. To add, change or remove one,
+edit or write `adapter/tools/<name>.py` and list the change in `tool_edits.json`:
+
+    {"tools": [{"action": "add" | "update" | "remove", "name": "<name>", "function": "<function in the file>",
+                "description": "what the tool does and when the agent should call it",
+                "input_schema": {"type": "object", ...}, "output_schema": {"type": "object", ...},
+                "sample_input": {...}, "rationale": "the failure it addresses and the evidence"}]}
+
+(an update gives only the fields it changes; a remove its name and rationale). A tool works on the agent's working
+directory with relative paths only: no network or process module (socket, http, urllib, requests, subprocess, ...),
+no eval or exec, no absolute or `..` path, nothing of a task's tests/ or solution/. `check_tools()` checks your changes
+as they would be taken: schemas, the sample input, these rules, and an import and a call of each tool with its sample
+input in a sandbox (its result must be a JSON object that fits the output schema). `launch(..., skill="candidate")`
+runs the candidate with its tools. A step's tool changes count as one edit of your edit budget; keep tools few, small
+and general, and say in the skill when the agent should call each one.
+
+"""
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 READ_LIMIT = 50_000
 HANDLE = re.compile(r"L[0-9]{1,5}")
@@ -270,6 +290,12 @@ class Harness:
         return {"handle": handle, "offset": offset, "total": len(text), "text": text[offset:offset + limit],
                 "more": offset + limit < len(text)}
 
+    def check_tools(self) -> dict:
+        found = self.evolver.tool_candidate(self.ctx, self.root, self.skill)
+        if found is None:
+            return {"changes": [], "problems": ["tool_edits.json names no tool change"]}
+        return {k: found[k] for k in ("changes", "problems", "smoke", "tools")}
+
     # ---------- launching ----------
     def launch(self, task_ids: list, skill: str = "current") -> dict:
         if skill not in ("current", "candidate"):
@@ -279,11 +305,19 @@ class Harness:
         text = self.skill
         if skill == "candidate":
             patch, problems = self.evolver.read_edits(self.root)
-            if patch is None:
+            tooled = self.evolver.tool_candidate(self.ctx, self.root, self.skill) if self.evolver.tools_on else None
+            if tooled is not None and tooled["problems"]:
+                raise ValueError("the candidate's tool edits do not pass their checks (check_tools says more): "
+                                 + "; ".join(tooled["problems"][:5]))
+            if patch is None and (tooled is None or tooled["digest"] is None):
                 raise ValueError("no candidate: edits.json holds no usable edit" +
-                                 (f" ({'; '.join(problems[:3])})" if problems else ""))
+                                 (f" ({'; '.join(problems[:3])})" if problems else "") +
+                                 (" and tool_edits.json no tool change" if self.evolver.tools_on else ""))
             from skillopt.optimizer.skill import apply_patch_with_report
-            text, _ = apply_patch_with_report(self.skill, patch)
+            text = apply_patch_with_report(self.skill, patch)[0] if patch is not None else self.skill
+            if tooled is not None and tooled["digest"] is not None:
+                from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+                text = learned.strip(text) + "\n" + learned.mark_line(tooled["digest"]) + "\n"
         answers: list[dict | None] = [None] * len(task_ids)
         valid, seen = [], set()
         for i, ident in enumerate(task_ids):
@@ -502,6 +536,12 @@ class Harness:
             Tool("budget", "Launches left this step (and the cap), and the run's remaining budget.", self.budget,
                  source="run", input_schema={**obj, "additionalProperties": False}),
         ]
+        if self.evolver.tools_on:
+            out.append(Tool("check_tools", "Check the tool changes in tool_edits.json (with their code in "
+                            "adapter/tools/<name>.py) as they would be taken: names, schemas, the sample input, the "
+                            "static rules, then each tool imported and called with its sample input in a sandbox. "
+                            "Returns the changes that pass, the problems and each smoke call's outcome.",
+                            self.check_tools, source="run", input_schema={**obj, "additionalProperties": False}))
         log = getattr(self.ctx.tools.get("check_spec"), "log_path", None)
         for tool in out:
             tool.log_path = log
@@ -522,6 +562,90 @@ class SkillOptExploreEvolver(SkillOptEvolver):
     writes_tasks = True              # the Trainer gives it training_tasks, write_task and run_written_tasks
     launches_batch = True            # ... and runs no batch before a step: the learner's launches are it (run_batch)
 
+    tools_on = False                 # the adapter's template lets the acting agent's tools be learned (tools.py)
+
+    def _load(self, ctx) -> dict:
+        st = super()._load(ctx)
+        self._st = st                                       # _write installs a skill's tools from it
+        return st
+
+    def _tool_sets(self) -> dict:
+        return getattr(self, "_st", {}).setdefault("explore", {"steps": [], "seen": {}, "claude": False}) \
+            .setdefault("tool_sets", {})
+
+    def _install(self, adapter: Path, text: str) -> None:
+        """The tools the skill names (its marker; none: the run's starting tools) written into `adapter`."""
+        if not self.tools_on:
+            return
+        from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+        toolset = self._tool_sets().get(learned.marked(text))
+        if toolset is not None:
+            learned.install(adapter, toolset)
+
+    def _write(self, target: Path, ctx, files: dict) -> Path:
+        """SkillOpt's adapter with `files` in place, and the tools its skill names."""
+        out = SkillOptEvolver._write(target, ctx, files)
+        name = ctx.params.get("file", "ADAPTER.md")
+        if name in files:
+            self._install(out, files[name])
+        return out
+
+    def _done(self, ctx, st: dict, rec: dict, skill: str, name: str, out: Path) -> StepResult:
+        if self._summary is not None:
+            rec.setdefault("explore", self._summary)
+        result = super()._done(ctx, st, rec, skill, name, out)
+        self._install(ctx.workspace.adapter, skill)        # the skill handed back with its tools (a rejected
+        return result                                       # candidate's are not there)
+
+    def finalize(self, ctx):
+        self.tools_on = self._tools_enabled(ctx)
+        result = super().finalize(ctx)
+        self._install(ctx.workspace.adapter, (ctx.workspace.adapter / ctx.params.get("file", "ADAPTER.md")).read_text())
+        return result
+
+    @staticmethod
+    def _tools_enabled(ctx) -> bool:
+        from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+        setting = ctx.params.get("learn_tools", "auto")
+        if setting in (False, "false"):
+            return False
+        on = learned.enabled(ctx.workspace.adapter)
+        if setting in (True, "true") and not on:
+            raise ValueError("learn_tools: true needs a template whose tools/*.py is learnable (skill-tools@1.0)")
+        return on
+
+    def tool_candidate(self, ctx, root: Path, skill: str) -> dict | None:
+        """The learner's tool_edits.json over the skill's tools: the changes that pass every check (a change whose
+        smoke call fails is left out), the problems, each smoke call's outcome, the new set's digest (None: no
+        change); None without tool_edits.json."""
+        from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+        edits, problems = learned.read_edits(root)
+        if not edits and not problems:
+            return None
+        current = self._tool_sets().get(learned.marked(skill)) or {}
+        scan = learned.scanner(ctx.workspace.adapter)
+        enforce = ctx.sandbox.enforce if ctx.sandbox is not None and getattr(ctx.sandbox, "enabled", False) \
+            else None
+        smoked: dict = {}
+        for _ in range(learned.MAX_TOOLS + 1):
+            new, taken, found = learned.apply(current, edits, ctx.progress.step, scan)
+            changed = [c["name"] for c in taken if c["action"] != "remove"]
+            place = SkillOptEvolver._write(ctx.workspace.scratch / "tool_check" / "adapter", ctx, {})
+            learned.install(place, new)
+            smoked = learned.smoke(place, new, ctx.workspace.scratch / "tool_check" / "work", enforce, changed)
+            failing = [n for n, why in smoked.items() if why]
+            if not failing:
+                break
+            problems += [f"tool {n}: {smoked[n]}" for n in failing]
+            edits = [e for e in edits if e.get("name") not in failing]
+        problems += found
+        d = learned.digest(new)
+        if d == learned.digest(current) or not taken:
+            return {"changes": [], "problems": problems, "smoke": smoked, "digest": None, "tools": sorted(current)}
+        new_set = {**{n: t for n, t in new.items()}}
+        self._tool_sets()[d] = new_set
+        return {"changes": taken, "problems": problems, "smoke": smoked, "digest": d, "tools": sorted(new_set)}
+
     def prerun(self, progress, params: dict) -> bool:
         """seed_batch: the run's first step starts from SkillOpt's fixed batch, as SkillOpt's would."""
         return bool(params.get("seed_batch")) and progress.epoch == 1 and progress.step == 1
@@ -536,6 +660,10 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         st = self._load(ctx)
         state = st.setdefault("explore", {"steps": [], "seen": {}, "claude": False})
         skill = (ctx.workspace.adapter / p.get("file", "ADAPTER.md")).read_text()
+        self.tools_on, self._tooled = self._tools_enabled(ctx), None
+        if self.tools_on and "base" not in self._tool_sets():
+            from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+            self._tool_sets()["base"] = learned.read_set(ctx.workspace.adapter)     # the run's starting tools
         try:
             self._patch, summary = self._explore(ctx, st, skill)
         except LoginFailed:
@@ -572,6 +700,12 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         if ctx.cancel is not None and ctx.cancel.is_set():
             rec["proposal"] = "stopped"
             return STOPPED
+        tooled = getattr(self, "_tooled", None)
+        if tooled is not None:
+            rec["tools"] = {k: tooled[k] for k in ("changes", "problems", "digest")}
+        if tooled is not None and tooled["digest"] is not None:
+            rec["proposal"] = "learner"
+            return self._with_tools(ctx, st, skill, self._patch, tooled["digest"], meta)
         if self._patch is not None:
             rec["proposal"] = "learner"
             return self._patch
@@ -581,10 +715,26 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         rec["proposal"] = "none"
         return None
 
-    def _done(self, ctx, st: dict, rec: dict, skill: str, name: str, out: Path) -> StepResult:
-        if self._summary is not None:
-            rec.setdefault("explore", self._summary)
-        return super()._done(ctx, st, rec, skill, name, out)
+    def _with_tools(self, ctx, st: dict, skill: str, patch: dict | None, toolset: str, meta: str) -> dict:
+        """The learner's patch with its tool changes as one more edit (the skill's marker, which names the new tool
+        set), never ranked out: the text edits are ranked within the step's learning rate less one (SkillOpt's
+        ranking), so SkillOpt's own ranking keeps them all."""
+        from skillopt.optimizer.clip import rank_and_select
+        from skillopt.optimizer.scheduler import build_scheduler
+        from hermit.agent.evolver.methods.skillopt_explore import tools as learned
+        p = ctx.params
+        total = int(p.get("total_steps") or 0)
+        lr = build_scheduler(mode=p["lr_scheduler"] if total else "constant", max_lr=int(p["learning_rate"]),
+                             min_lr=int(p["min_learning_rate"]), total_steps=max(total, 1)).get_lr(st["lr_steps"] + 1)
+        text = [e for e in (patch or {}).get("edits", [])
+                if "hermit-tools:" not in str(e.get("target", "")) + str(e.get("content", ""))]
+        if len(text) > max(0, lr - 1):
+            text = rank_and_select(skill, {"edits": text}, max_edits=max(0, lr - 1), update_mode="patch",
+                                   meta_skill_context=meta).get("edits", [])[:max(0, lr - 1)] if lr > 1 else []
+        old = learned.MARK.search(skill)
+        mark = {"op": "replace", "target": learned.mark_line(learned.marked(skill)),
+                "content": learned.mark_line(toolset)} if old else {"op": "append", "content": learned.mark_line(toolset)}
+        return {"reasoning": (patch or {}).get("reasoning", "tool changes"), "edits": [*text, mark]}
 
     # ---------- the session ----------
     def _explore(self, ctx, st: dict, skill: str) -> tuple[dict | None, dict]:
@@ -598,6 +748,13 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         for sub in ("skill", "evidence", "launches", "train", "task-info"):
             (root / sub).mkdir(parents=True)
         (root / "skill" / Path(name).name).write_text(skill)
+        if self.tools_on:                                   # the tools as they are, for the learner to edit
+            (root / "adapter").mkdir()
+            shutil.copyfile(ctx.workspace.adapter / "exports.yaml", root / "adapter" / "exports.yaml")
+            if (ctx.workspace.adapter / "tools").is_dir():
+                shutil.copytree(ctx.workspace.adapter / "tools", root / "adapter" / "tools")
+            else:
+                (root / "adapter" / "tools").mkdir()
         notes = ctx.workspace.state / "explore_notes.md"
         if notes.is_file():
             shutil.copyfile(notes, root / "notes.md")
@@ -623,7 +780,10 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         if kept is not None:
             notes.write_text(kept)
         patch, problems = self.read_edits(root)
+        self._tooled = self.tool_candidate(ctx, root, skill) if self.tools_on else None
         summary = {**harness.summary(), "step_size": size, "seeded": seeded,
+                   **({"tools": {k: self._tooled[k] for k in ("changes", "problems", "digest", "tools")}}
+                      if self._tooled is not None else {}),
                    "remaining_at_start": len(ctx.progress.remaining),
                    "session": {"exit_code": result.exit_code, "failed": bool(result.extra.get("failed")),
                                "timed_out": bool(getattr(result, "timed_out", False))},
@@ -772,6 +932,7 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                   "skill": f"skill/{Path(p.get('file', 'ADAPTER.md')).name}", "cap": harness.cap,
                   "edit_budget": lr, "n_train": n_train, "step_size": size,
                   "remaining": ", ".join(ctx.progress.remaining) or "(none: every training task has run this epoch)",
+                  "tools": TOOLS_TEXT if self.tools_on else "",
                   "seeded": (f"This step's batch already holds {len(seeded)} tasks the Trainer ran first "
                              f"(evidence/step_{ctx.progress.step:04d}/); your cap counts them.") if seeded else "",
                   "kind": ("tasks in their own environments (Harbor task directories): a written task's check runs "

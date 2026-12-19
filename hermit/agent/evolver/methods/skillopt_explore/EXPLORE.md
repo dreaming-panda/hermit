@@ -46,7 +46,7 @@ hidden validation tasks, so aim for edits that generalize, never for one task's 
 - `read_trajectory(handle)`: a launched run's trajectory (or a file under `evidence/`), a slice at a time.
 - `budget()`: launches left this step, and the run's remaining budget.
 
-## How to work this step
+{tools}## How to work this step
 
 1. Read `notes.md`, `evidence/context.md`, `evidence/history.json`, the earlier steps' failing trajectories and
    `list_tasks()`. Launch original tasks with the current skill (prefer those not yet run this epoch; cover the kinds
@@ -59,7 +59,7 @@ hidden validation tasks, so aim for edits that generalize, never for one task's 
 3. Decide which further original and registered tasks to launch this step (at most {cap} launches in all), with the
    current skill to confirm a diagnosis and with your candidate to see whether your edit helps. Spend launches where
    the answer would change your edit.
-4. Write `edits.json`: SkillOpt's patch, `{"rationale": "...", "edits": [{"op": "append" | "insert_after" |
+4. Write `edits.json` (and, for tools, `tool_edits.json`): SkillOpt's patch, `{"rationale": "...", "edits": [{"op": "append" | "insert_after" |
    "replace" | "delete", "target": "exact text of the current skill (not for append)", "content": "the new text",
    "rationale": "the evidence for this edit"}]}`. At most {edit_budget} edits; extra ones are ranked and cut. Keep
    the skill general and short: rules and procedures, never a task's answer. If nothing is supported by the

@@ -166,7 +166,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   finalize unchanged, and SkillOpt's batch and reflection when the session launches or edits nothing. A written task's check result is evidence only, never scored.
   The Trainer gives an Evolver that sets `writes_tasks = True` the tools `training_tasks`, `write_task` and
   `run_written_tasks` (hermit/trainer/probes.py); one that sets `launches_batch = True` runs each step's batch itself
-  (`run_batch`, `Evolver.prerun`; each step's record has the epoch's `coverage`). Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
+  (`run_batch`, `Evolver.prerun`; each step's record has the epoch's `coverage`).
+- The `skill-tools@1.0` template: a skill (`ADAPTER.md`) and the acting agent's tools (`tools/<name>.py`, declared in
+  `exports.yaml`), its check keeping every tool in `tools/` and off the network, processes and paths outside the
+  workspace. With it, `skillopt_explore` also adds, updates and removes tools (`tool_edits.json`, `check_tools`: schemas,
+  static rules, an import and a sample call in a sandbox), a step's tool changes one edit of its learning rate, carried
+  with their skill through the gate, the slow update and finalize. Config:
+  `examples/livemath/skillopt_explore/run_opencode_go_clean_tools.yaml`. Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
   `examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml`.
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format

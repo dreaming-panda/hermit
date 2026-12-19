@@ -28,6 +28,8 @@ params:
   expose_train_tests: false   # true: train/ also holds each training task's tests/
   evidence_chars: 30000       # characters of each trajectory the learner reads (its middle left out)
   check_timeout_s: 300        # a written task's check on a local task set (a Harbor task's: its verifier timeout)
+  learn_tools: auto           # the acting agent's tools too (tool_edits.json): auto, when the template lets tools/*.py
+                              # be learned (skill-tools@1.0); false: never; true: required
   # SkillOpt's own (methods/skillopt/evolver.yaml): minibatch_size, merge_batch_size, analyst_workers and failure_only
   # are its reflection's, used only by the fallback
   file: ADAPTER.md            # the skill document
