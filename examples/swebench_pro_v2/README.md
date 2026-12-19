@@ -13,7 +13,7 @@ on all 642 tasks against the same acting agent with no adapter.
 | `utils/benchmark.yaml` | the task set and the settings every config shares: each task's own 3,000 s, no network for the agent but its model's, the disk gate, each image removed after its task |
 | `utils/registry.json` | where the tasks are: each one's directory in the release's repository at its commit (they are in no Harbor registry) |
 | `utils/patches.py` | the locked protocol in the tasks: the agent's change collected as `model.patch`, graded in a fresh container |
-| `utils/judge.py` | the verifier's reward as the score; a change that could not be collected is no score |
+| `utils/judge.py` | the verifier's reward as the score; a change that could not be collected scores 0 (`collect_failed`) |
 | `baseline/` | `codex.yaml`, `claude.yaml`: `hermit eval` on the 642 tasks, with no adapter or with an adapter directory |
 
 Each config comes twice: Codex with GPT-5.6-Luna on a ChatGPT login, and Claude Code with Claude Haiku 5.5 on a Claude
@@ -59,10 +59,10 @@ separate verifier (`utils/patches.py`, run by prepare and recorded in the lock):
   failed, or a capture cut off at Harbor's 300 s, the container stopped under it) is not graded: `collect-failed` stands
   in place of the patch until the patch is whole, the verifier writes `collect_failed` in its `reward.json` (as it does
   when no patch arrived at all, or one against another commit than the fresh container's HEAD), and `utils/judge.py`
-  records the trial as no score, which `python -m hermit.harbor.report` counts as infra, apart from the trials its
-  pass@1 is over; such a trial is not run again. Harbor runs collect commands best-effort, so the failure travels
-  through the verifier rather than the trial's status. The release's capture writes an empty patch instead, graded 0:
-  here a repository the agent removed, or a reflog it rewrote, is no score rather than its 0.
+  scores the trial 0, `collect_failed` kept in its verdict for a count; such a trial is not run again. Harbor runs
+  collect commands best-effort, so the failure travels through the verifier rather than the trial's status. The
+  release's capture writes an empty patch instead, graded 0, and so is this: a repository the agent removed, a reflog
+  it rewrote or a tree too large to diff in time is the agent's doing, so it is never left out of the means.
 
 The task's `[agent] network_mode = "no-network"` is the release's; Hermit lets the session reach its model's hosts
 alone. The budget is each task's own 3,000 s.
@@ -75,8 +75,8 @@ hermit eval --config examples/swebench_pro_v2/baseline/codex.yaml --adapter none
 
 642 trials, once each. The resolve rate is the `pass_at_1` of `python -m hermit.harbor.report` on the eval's folder
 (`examples/swebench_pro_v2/baseline/runs/codex-baseline/eval/none/`), over the trials that are the agent's result; the
-summary's `mean_score` counts an infra trial as 0. For HARD-51 alone, add `data.test=../utils/splits/hard51.txt
-trainer.run_name=codex-hard51`.
+summary's `mean_score` leaves an infra trial out (`mean_all` counts it 0). For HARD-51 alone, add
+`data.test=../utils/splits/hard51.txt trainer.run_name=codex-hard51`.
 
 The two smoke tasks run apart from the baseline's run and trials, as SWE-bench Verified's do:
 

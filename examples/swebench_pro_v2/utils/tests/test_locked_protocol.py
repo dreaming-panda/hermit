@@ -258,7 +258,7 @@ def test_a_lock_a_git_command_left_on_the_agents_index_does_not_stop_the_capture
 def test_a_change_that_cannot_be_collected_is_reported_and_not_graded(tmp_path, git_env, break_it, why):
     """A capture that fails (no repository; a reflog whose first entry is a clone's, so the base the agent started
     from is unknown) writes collect-failed with the reason, and no patch; the verifier then grades nothing and says so
-    in reward.json (collect_failed), which the example's judge turns into no score instead of the agent's 0."""
+    in reward.json (collect_failed), which the example's judge scores as the agent's 0, said so."""
     patches = load()
     agent = image(tmp_path / "agent", git_env)
     fresh = tmp_path / "fresh" / "app"

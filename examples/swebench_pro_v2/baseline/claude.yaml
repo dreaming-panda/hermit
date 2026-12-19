@@ -8,7 +8,7 @@
 #
 # The resolve rate is the pass_at_1 of `python -m hermit.harbor.report` on the eval's folder
 # (runs/claude-baseline/eval/none/ beside this file; eval/<its name>/ for an adapter directory), over the trials that
-# are the agent's result; the summary's mean_score counts an infra trial as 0.
+# are the agent's result; the summary's mean_score leaves an infra trial out (mean_all counts it 0).
 data:
   tasks: ../utils/tasks.jsonl
   train: ../utils/splits/smoke.txt     # placeholder, as template and evolver are: hermit eval reads it, trains nothing
@@ -23,7 +23,7 @@ environment:
     benchmark: ../utils/benchmark.yaml  # the settings every config of this example shares
     jobs_dir: ~/.cache/hermit/harbor/jobs/swebpro-claude  # the Claude Code configs' environments (each task's trial)
 judge:
-  path: ../utils/judge.py              # Harbor's verifier's reward; a change never collected is no score (utils/judge.py)
+  path: ../utils/judge.py              # Harbor's verifier's reward; a change never collected scores 0 (utils/judge.py)
 template: prompt-only@1.0              # placeholder (see data.train)
 task_info: ../utils/task-info          # what hermit check asks of a training config
 evolver: {name: eval-only}             # placeholder: no Evolver of this name, so hermit train refuses this config

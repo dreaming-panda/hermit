@@ -50,12 +50,13 @@ def test_a_graded_trial_scores_the_verifiers_binary_reward(judged):
     assert (one_short["status"], one_short["judge"]["score"], report.kind(one_short)) == ("ok", 0.0, "scored")
 
 
-def test_a_grader_that_crashed_is_no_score_and_the_report_counts_it_apart(judged):
+def test_a_grader_that_crashed_is_the_agents_zero_and_says_so(judged):
     """Without the judge's check the environment judge scores the sentinel as the agent's -1, which pulls every mean
-    below what the agent earned; here it is a failed run the report counts as infra, never in pass@1."""
+    below what the agent earned; the agent's change can crash the grader, so it is a scored 0 (never left out of the
+    means), `grader_crashed` kept for a count."""
     crashed = judged({"reward": -1})
-    assert crashed["status"] == "judge_error" and crashed["judge"]["score"] == 0.0
-    assert "Unscored" in crashed["error"] and "-1" in crashed["error"]
-    assert report.kind(crashed) == "infra"
+    assert (crashed["status"], crashed["judge"]["score"], report.kind(crashed)) == ("ok", 0.0, "scored")
+    assert "unscored" not in crashed and "-1" in crashed["judge"]["feedback"]
+    assert crashed["judge"]["extra"]["grader_crashed"] == 1
     figures = report.summary([crashed, judged({"reward": 1})])
-    assert (figures["scored"], figures["infra"], figures["mean_scored"]) == (1, 1, 1.0)
+    assert (figures["scored"], figures["infra"], figures["mean_scored"]) == (2, 0, 0.5)

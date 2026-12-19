@@ -83,12 +83,17 @@ cost; `reward.json` holds `reward`, `all_pass`, `n_criteria`, `n_passed` and `ju
 call (OpenRouter).
 
 **`judge_failed`, `grader_failed`.** A criterion LAB marks `error` because a deliverable could not be read fails: the
-file is the agent's. A criterion the judge could not grade after its retries (or a misnamed deliverable it could not
-match) writes `reward.json` with `judge_failed` (the count) and no `reward`; a grading that failed otherwise (LAB's
-scorer, pandoc, the key) writes `grader_failed: 1` and no `reward`. Hermit reads a verdict with no `reward` as the
-trial's infrastructure, not a score of 0: the task runs again in a fresh sandbox (`environment.harbor.infra_retries`,
-2 by default), and one that stays so is unscored. A verifier that runs out of its time is infrastructure as well
-(`verifier_timeout: infra`): grading is LLM calls.
+file is the agent's. So does one the judge refused or answered without a verdict (a request the provider rejected for
+what it held, a deliverable too long for the judge's context): what the agent wrote can cause it (`n_judge_refused` in
+scores.json). A criterion the judge's provider could not serve after its retries (rate limits, outages, timeouts; or a
+misnamed deliverable it could not match for the same reason) writes `reward.json` with `judge_failed` (the count) and
+no `reward`; a grading that failed otherwise (LAB's scorer, pandoc, the key) writes `grader_failed: 1` and no
+`reward`. Hermit reads a verdict with no `reward` as the trial's infrastructure, not a score of 0: the task runs again
+in a fresh sandbox (`environment.harbor.infra_retries`, 2 by default), and one that stays so is unscored: left out of
+`hermit eval`'s `mean_score`, counted (`unscored`), and in `mean_all` as 0; compare arms paired, on the tasks scored in
+each (`python -m hermit.harbor.report --paired`). A verifier that runs out of its time is infrastructure as well
+(`verifier_timeout: infra`): grading is LLM calls, though a long deliverable makes them longer, so give `mean_all`
+and the unscored count beside every figure.
 
 ## Network
 

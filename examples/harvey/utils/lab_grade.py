@@ -10,9 +10,12 @@ _llm_match_deliverables, on Anthropic's API) runs its own prompt and schema on t
 
 Writes <logs>/scores.json (LAB's scores.json, with the judge's calls, tokens and cost) and <logs>/reward.json:
 `reward` the share of criteria that pass (LAB's criterion-pass diagnostic), `all_pass` LAB's task score, and their
-counts. A criterion LAB marks `error` because a deliverable could not be read counts as failed (the agent's file). A
-criterion the judge could not grade after its retries, or a grading that failed, writes reward.json without `reward`
-(`judge_failed`, `grader_failed`): Hermit reads that as the trial's infrastructure failing, not as a score of 0.
+counts. A criterion LAB marks `error` because a deliverable could not be read counts as failed (the agent's file), and
+so does one the judge refused or answered without a verdict (a request the provider rejected for what it held, a
+deliverable too long for the judge's context: what the agent wrote can cause it; `n_judge_refused`). A criterion the
+judge's provider could not serve after its retries (rate limits, outages, timeouts: TRANSPORT, not the agent's
+doing), or a grading that failed, writes reward.json without `reward` (`judge_failed`, `grader_failed`): Hermit reads
+that as the trial's infrastructure failing, not as a score of 0.
 """
 import json
 import os
@@ -28,6 +31,7 @@ from lab_core.evaluation import scoring
 from lab_core.evaluation.judge import _VERDICT_SCHEMA, PROMPTS_DIR
 
 ATTEMPTS, BACKOFF_S, PARALLEL = 6, 15.0, 8
+TRANSPORT = "judge failed"          # what OpenRouterJudge.request raises once the provider could not serve it
 VERDICT_FORMAT = {"type": "json_schema", "json_schema": {"name": "verdict", "strict": True, "schema": _VERDICT_SCHEMA}}
 
 
@@ -61,7 +65,7 @@ class OpenRouterJudge:
             except (openai.RateLimitError, openai.APIConnectionError, openai.APITimeoutError,
                     openai.InternalServerError, IndexError) as e:
                 if attempt == ATTEMPTS:
-                    raise RuntimeError(f"judge failed {ATTEMPTS} times: {type(e).__name__}: {e}") from e
+                    raise RuntimeError(f"{TRANSPORT} {ATTEMPTS} times: {type(e).__name__}: {e}") from e
                 time.sleep(BACKOFF_S * attempt)
 
     def evaluate_from_file(self, prompt_name: str, variables: dict) -> dict:
@@ -89,9 +93,10 @@ class MatchClient:
             text = self.judge.request(max_tokens=max(max_tokens, 4000), messages=messages, response_format={
                 "type": "json_schema",
                 "json_schema": {"name": "match", "strict": True, "schema": output_config["format"]["schema"]}})
-        except Exception:                                 # LAB takes a failed match for no match: counted, an error
-            with self.judge.lock:
-                self.judge.match_failures += 1
+        except Exception as exc:                          # LAB takes a failed match for no match: an error; the
+            if str(exc).startswith(TRANSPORT):           # provider's (TRANSPORT) is counted, no reward
+                with self.judge.lock:
+                    self.judge.match_failures += 1
             raise
         m = re.search(r"\{.*\}", text, re.DOTALL)
         return SimpleNamespace(content=[SimpleNamespace(type="text", text=m.group(0) if m else "{}")])
@@ -131,11 +136,15 @@ def grade(task_json: str, workspace: Path, logs_dir: Path) -> int:
     result = scoring.score_rubric(criteria=task["criteria"], run_dir=workspace, judge=judge, task_desc=task["title"],
                           parallel=PARALLEL)
     crs = result.criteria_results
-    judge_errors = [c for c in crs if c["verdict"] == "error" and str(c["reasoning"]).startswith("grading error")]
+    graded_error = [c for c in crs if c["verdict"] == "error" and str(c["reasoning"]).startswith("grading error")]
+    # the provider could not serve the judge (infrastructure); any other judge error (a refusal, no verdict) is a
+    # failed criterion: what the agent wrote can cause it
+    judge_errors = [c for c in graded_error if TRANSPORT in str(c["reasoning"])]
     n, passed = len(crs), sum(1 for c in crs if c["verdict"] == "pass")
     scores = {"score": result.score, "max_score": result.max_score, "all_pass": n > 0 and passed == n,
               "n_criteria": n, "n_passed": passed, "n_grading_errors": result.n_grading_errors,
-              "n_judge_errors": len(judge_errors), "pandoc_version": result.pandoc_version,
+              "n_judge_errors": len(judge_errors), "n_judge_refused": len(graded_error) - len(judge_errors),
+              "pandoc_version": result.pandoc_version,
               "judge_model": judge.model, "judge_calls": judge.calls, "judge_tokens_in": judge.tokens_in,
               "judge_tokens_out": judge.tokens_out, "judge_cost_usd": round(judge.cost, 6),
               "grading_seconds": round(time.time() - started, 1),

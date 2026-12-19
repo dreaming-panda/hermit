@@ -3,7 +3,8 @@
 (hermit.trainer.rollout._judged) on an output holding the verdict the task's Harbor environment gives
 (HarborEnvironments.verdict, from the rewards the patched verifier writes), and the row it records read by
 `python -m hermit.harbor.report`. The rewards are those the patched test.sh writes: the release's reward file, or
-reward.json with `collect_failed` when the agent's change could not be collected (utils/patches.py, APPLY). Harbor's
+reward.json with reward 0 and `collect_failed` when the agent's change could not be collected
+(utils/patches.py, APPLY): the agent's 0. Harbor's
 command is stood in for (this interpreter); no environment starts, no network."""
 from __future__ import annotations
 
@@ -49,11 +50,12 @@ def test_a_graded_trial_scores_the_verifiers_reward(judged):
     assert report.passed(resolved) is True and report.passed(unresolved) is False
 
 
-def test_a_change_never_collected_is_no_score_and_the_report_counts_it_apart(judged):
-    """Without the judge's check the environment judge scores the verifier's 0 as the agent's, as if it had changed
-    nothing; here it is a failed run the report counts as infra, never in pass@1."""
+def test_a_change_never_collected_is_the_agents_zero_and_says_so(judged):
+    """The agent can keep its change from being collected (a deleted or re-initialised .git, a rewritten history, a tree
+    too large to diff in time): a scored 0, never left out of the means, its `collect_failed` kept for a count."""
     uncollected = judged({"reward": 0, "collect_failed": 1})
-    assert uncollected["status"] == "judge_error" and "Unscored" in uncollected["error"]
-    assert report.kind(uncollected) == "infra"
+    assert (uncollected["status"], uncollected["judge"]["score"], report.kind(uncollected)) == ("ok", 0.0, "scored")
+    assert "unscored" not in uncollected and "could not be collected" in uncollected["judge"]["feedback"]
+    assert uncollected["judge"]["extra"]["collect_failed"] == 1
     figures = report.summary([uncollected, judged({"reward": 1.0})])
-    assert (figures["scored"], figures["infra"], figures["mean_scored"]) == (1, 1, 1.0)
+    assert (figures["scored"], figures["infra"], figures["mean_scored"]) == (2, 0, 0.5)
