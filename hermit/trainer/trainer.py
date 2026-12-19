@@ -11,6 +11,8 @@ Run directory (<output_dir>/<run_name>/):
   checkout/            the git worktree of this run's branch
   root/                the template's files, the reference for check_spec
   tools.jsonl          every tool call
+  train_view/          for an Evolver that writes tasks (hermit.trainer.probes): the training tasks' view
+  registry/            ... and each task it wrote, with its provenance and each run's record (never scored)
 """
 from __future__ import annotations
 
@@ -511,6 +513,10 @@ class Trainer:
                          runner=self.tool_runner if self.tool_runner.enabled else None,
                          within=[self.ws.scratch, self.ws.state])
         tools["run_agent"] = self._run_agent_tool()
+        if getattr(self.evolver, "writes_tasks", False):
+            # An Evolver that experiments: the training tasks' view and its written tasks (hermit.trainer.probes)
+            from hermit.trainer.probes import tools_for
+            tools.update(tools_for(self))
         for tool in tools.values():
             tool.log_path = self.run_dir / "tools.jsonl"
             tool.cancel = cancel

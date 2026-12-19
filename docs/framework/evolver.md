@@ -171,6 +171,16 @@ Omitting `adapter` tests the current working copy. The response contains per-tas
 cost, and time, how the session ended when the pipeline reports it (`exit_code`, `timed_out`: the CLI agents do), and
 for training tasks the path of the run's log; it does not return the trajectories themselves. Its usage counts toward the run's Evolver budget.
 
+An Evolver whose class sets `writes_tasks = True` (the `skillopt_explore` method) is also given three tools
+(`hermit/trainer/probes.py`): `training_tasks(tests=false)`, the training split's ids with short metadata and a
+read-only view of those tasks (each one's public row, instruction and environment files; never validation or test
+tasks, never a `solution/`, `tests/` only on request); `write_task(spec, task_id)`, which checks a task the learner
+wrote (a training task's environment, a new instruction, a check script that parses and names nothing of the base
+task's tests or solution) and keeps it in the run's `registry/<task_id>/`; and `run_written_tasks(task_ids, adapter,
+label)`, which runs registered tasks through the run's acting agent, sandbox and retries. A written task's check is its
+only verifier; its 0/1 (or `check_failed`) is evidence for the learner and is never scored: written tasks stay outside
+the learning material's rollouts, every mean, every gate and every report.
+
 The Evolver may also call `check_spec` before returning. The Trainer still makes the acceptance decision from the
 returned files. Passing specification checks does not establish better performance.
 
