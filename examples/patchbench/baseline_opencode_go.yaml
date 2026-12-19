@@ -7,7 +7,7 @@
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none \
 #       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none \
-#       data.test=splits/val.txt trainer.run_name=opencode-go-pilot       # the pilot: the 10 validation tasks
+#       data.test=splits/val.txt trainer.run_name=opencode-go-val         # then the 10 validation tasks
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none   # the 43 test tasks
 data:
   tasks: tasks.jsonl

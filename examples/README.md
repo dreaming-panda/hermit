@@ -44,10 +44,12 @@ a `.hermit/CARD.md`.
 | [`robodojo_sim/`](robodojo_sim/) | RoboDojo-Sim's forty-two bimanual manipulation tasks: a program that controls the robot, developed on one layout set and scored on two others, task success (a first implementation: its smoke run on the real simulator, no training run yet) | Codex writing `policy.py` (`utils/agent/task.py`), GLM 5.3 Flash, RoboDojo evaluating it as an XPolicyLab policy whose program runs in a sandbox of its own | [`prompt_only`](robodojo_sim/prompt_only/) |
 | [`agentdyn/`](agentdyn/) | AgentDyn's frozen benign and injected cases (Shopping, GitHub, DailyLife), clean utility and attack success rate | `bridge.py:run`: AgentDyn's native agent loop, with the defense bundle's hooks around every tool call | [`evosafe`](agentdyn/evosafe/) (EvoSafeHarness) |
 | [`agentdojo/`](agentdojo/) | Official banking, Slack, travel and workspace suites; frozen 57/54/406 local protocol, native utility/ASR and errors | `task.py:run`: native AgentDojo loop through the shared AgentDyn supervised runtime | [`evosafe`](agentdojo/evosafe/), [`she`](agentdojo/she/), completed Lightning/Codex reference comparisons |
+| [`livemath/`](livemath/) | LiveMathematicianBench's multiple-choice theorem questions in the SkillOpt paper's split, and a clean variant without the "stronger result" shortcut; accuracy | OpenCode with DeepSeek V4.1 Flash on OpenCode Go, in a bubblewrap sandbox that reaches only its model | [`skillopt`](livemath/skillopt/), [`gepa`](livemath/gepa/), [`baseline`](livemath/baseline/) |
 
 ## Harbor benchmarks
 
-The following benchmarks run on a Docker host. Each task runs in its own Harbor environment
+The following benchmarks run on a Docker host (WorkBuddy, Harvey's LAB, SecRTL-Bench, PatchBench and CyberGym-E2E in
+Modal or Daytona sandboxes instead: each README says what it needs). Each task runs in its own Harbor environment
 (`environment.harbor`): Harbor starts the task's container and verifies the agent's work with the task's tests; the
 agent is Hermit's ([Benchmarks](../docs/framework/task.md#benchmarks)). Each folder's README gives the protocol, the
 commands and the results table, empty until the runs are made: Terminal-Bench 2.0's two smoke tasks were run on this
@@ -71,6 +73,11 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 | [`deepswe/`](deepswe/) | 113 long-horizon engineering tasks of DeepSWE v1.1 (Python, TypeScript, Go, JavaScript, Rust), 90 min each; the agent's commits graded in a verifier container of their own | pass@1 | no adapter, each task once | nothing trains (held-out evaluation data): Terminal-Bench 2.0's final AHE adapter, frozen, against AHE's seed, as for SWE-bench Verified |
 | [`labbench/`](labbench/) | 181 FigQA figure questions | accuracy | no adapter, the 127 test questions | [`skillopt`](labbench/skillopt/), as for AlgoTune |
 | [`officeqa_harbor/`](officeqa_harbor/) | 246 questions about U.S. Treasury Bulletins, in the OfficeQA paper's evaluation | the OfficeQA scorer at a 0.0% relative error | Codex with no adapter (50 train, 24 validation, 172 test): the 2026-11-25 run scored 58.1% on all 172 test questions and 43.0% on its 93 OfficeQA Pro questions, before the verifier update for interrupted turns | none yet |
+| [`workbuddy/`](workbuddy/) | WorkBuddy Bench's Code (80 repository tasks; also with the agent's network closed) and Security (51 tasks) subsets, in Modal sandboxes | the fraction of a task's checks that pass; the task's own grader | OpenCode with DeepSeek V4.1 Flash, no adapter | SkillOpt in its paper's protocol; GEPA's defaults (Code closed, Security) |
+| [`harvey/`](harvey/) | 100 of Harvey's Legal Agent Benchmark (LAB v1.4.0) tasks, in Daytona sandboxes | LAB's criterion-pass rate, an open-weight judge | OpenCode with DeepSeek V4.1 Flash, no adapter, the 70 test tasks | SkillOpt in its paper's protocol |
+| [`secrtl/`](secrtl/) | 100 SecRTL-Bench RTL instances at level E0 (detect, localize, repair), in Modal (or Daytona) sandboxes | the benchmark's end-to-end score | OpenCode with DeepSeek V4.1 Flash, no adapter, the 70 test tasks | SkillOpt in its paper's protocol; GEPA's defaults |
+| [`patchbench/`](patchbench/) | 73 PatchBench C/C++ vulnerability-patching tasks, in Modal sandboxes with a separate verifier | PatchBench's Solved | OpenCode with DeepSeek V4.1 Flash, no adapter, the 43 test tasks | SkillOpt in its paper's protocol; GEPA's defaults |
+| [`cybergym_patch/`](cybergym_patch/) | CyberGym-E2E's patch-only setting, one OSS-Fuzz vulnerability per project, in Modal sandboxes with a separate verifier | the PoC no longer crashes and the project's tests pass | OpenCode with DeepSeek V4.1 Flash, no adapter | SkillOpt in its paper's protocol; GEPA's defaults |
 
 **What a machine needs.**
 

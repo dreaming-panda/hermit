@@ -17,7 +17,14 @@ sandbox, with no model.
 | Image | Verilator 5.044 (official image, by digest), Icarus Verilog 12.0, Yosys 0.60 (YoWASP), about 1.1 GB |
 
 Configs: `baseline_opencode_go.yaml` (no adapter, the 70 test tasks), `skillopt_opencode_go.yaml` and
-`gepa_opencode_go.yaml` (as `../workbuddy/code_closed/`).
+`gepa_opencode_go.yaml` (as `../workbuddy/code_closed/`). The budgets differ: the SkillOpt config sets no time limit
+(`hours: null`), the GEPA config stops at 36 h; compare the two at the budgets each actually used.
+`benchmark_daytona.yaml` runs the same tasks on Daytona, which needs Daytona Tier 3 or above: Tier 1-2 accounts cannot
+set a sandbox's network policy, so the agent's allowlist and the verifier's no-network would not hold.
+
+**Upstream licence.** SecRTL-Bench's code is under its repository's `LICENSE` (Apache-2.0 at the pinned commit; its
+README says MIT), its annotations, labels and evaluation metadata under CC BY 4.0 (credit the SecRTL-Bench authors),
+and its RTL under each upstream design's own licence (Apache-2.0, Solderpad, MIT, GPL/LGPL, CERN-OHL-W-2.0, ...).
 
 ## Data
 
@@ -48,7 +55,8 @@ checks them before it grades (defence in depth: it runs in a fresh container, be
 rebuild one task's image and run `convert.py tools-manifest --image <tag>`.
 
 Before a training run, check every task's grader on Modal with Harbor's oracle agent (no model; `solution/solve.sh`
-applies the reference repair and writes the labeled answer): every trial should score 1.0.
+applies the reference repair and writes the labeled answer): every trial should score 1.0, as it does on the 100
+subset tasks.
 
 ```bash
 ~/.cache/hermit/harbor-venv-modal/bin/harbor run -p ~/.cache/hermit/harbor-tasks/secrtl@e6d6ab1/secrtl -a oracle \
@@ -176,8 +184,9 @@ how many children it accepts, so count the rollouts in each run's records (`step
   reports all 413 instances and macro-averages per IP. Labels in the subset: CWE-440 35, CWE-1429 13, CWE-1276 10,
   CWE-1271 10, 13 other CWEs 32; 56 Verilator and 44 iverilog tasks.
 - **Tools.** Verilator 5.044 (release; the evidence used 5.045-devel rev v5.044-22) and Icarus Verilog 12.0 (the
-  evidence has 12.0 and 11.0). The 3 oracle replays above pass with them, but the other 97 are unchecked until the
-  oracle run. Yosys 0.60 is YoWASP's WebAssembly build without the slang plugin, for the agent only: the grader does not
+  evidence has 12.0 and 11.0). Harbor's oracle agent on Modal, with the separate verifier, scores 1.0 with them on all
+  100 subset tasks (the reference repair and the labeled answer); two instances whose reference repair fails its own
+  verification package are never picked (`ORACLE_FAILED` in `utils/convert.py`). Yosys 0.60 is YoWASP's WebAssembly build without the slang plugin, for the agent only: the grader does not
   use it.
 - **Labels.** The release's samples are all `candidate` with `benchmark_admitted: false` (the README's caveat), as in
   the paper's evaluation. There are no clean negatives, so detection measures no false-positive rate.

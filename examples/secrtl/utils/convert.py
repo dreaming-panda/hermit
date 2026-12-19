@@ -129,8 +129,8 @@ def groups(data: Path) -> dict:
     return {min(v): sorted(v) for v in out.values()}
 
 
-# Instances whose reference repair fails its own frozen verification package: Harbor's oracle agent on Modal (no model;
-# 2026-12-17, job secrtl-oracle/oracle-1217) scored them 0.23 (the labeled answer, but functional/security checks fail on
+# Instances whose reference repair fails its own frozen verification package: Harbor's oracle agent on Modal (no model)
+# scored them 0.23 (the labeled answer, but functional/security checks fail on
 # the reference repair), so no agent could reach 1.0; never picked.
 ORACLE_FAILED = {"fusesoc_bsg_8b10b_shift_decoder__b6184769/samples_01", "opencores_group_decrypt__0610eac8/samples_01"}
 

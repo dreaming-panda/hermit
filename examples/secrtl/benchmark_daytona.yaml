@@ -24,8 +24,8 @@ tasks_dir: tasks                       # the task directories (prepare's link, o
 agent_timeout_sec: null                # each task's own limit (1,800 s)
 harbor: ~/.cache/hermit/harbor-venv-cloud/bin/harbor  # Harbor 0.28 with Daytona's and Modal's clients
 environment:
-  type: daytona                        # Daytona instead of Modal (user, 2026-12-18: reduce Modal load); its sandboxes
-  kwargs:                              # take Harbor's per-phase allowlists and no-network on the upgraded account
+  type: daytona                        # Daytona instead of Modal. Needs Daytona Tier 3+: per-sandbox network policy
+  kwargs:                              # (Harbor's per-phase allowlists, no-network); Tier 1-2 cannot override it
     auto_snapshot: true                # one snapshot per task image, reused by the task's later trials
     labels: {project: hermit-secrtl}
 disk_gate_gb: 0                        # no local Docker: its disk gate off

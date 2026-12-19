@@ -10,8 +10,9 @@ dataset:
   ref: labbench@1.0                    # 181 multiple-choice questions about figures of biology papers
   split: {train: 36, val: 18, test: rest, seed: 42}  # SkillOpt's split: 2:1:7 with its seed 42 (127 test tasks)
   smoke: [figqa-0001, figqa-0002]      # rows <task>#0 (splits/smoke.txt)
-  patch: patches.py:patch_tasks        # the shuffle's seed not saved where the agent reads it, and the verifier
-                                       # not running /app/setup.py, the agent's to rewrite (patches.py)
+  patch: patches.py:patch_tasks        # the shuffle's seed not saved where the agent reads it, the verifier not
+                                       # running /app/setup.py, the agent's to rewrite, and the agent's phase on an
+                                       # allowlist of PyPI alone (the dataset's answers are public online; patches.py)
 tasks_dir: tasks                       # the 181 task directories (prepare's link, outside the checkout)
 agent_timeout_sec: null                # each task's own limit (300 s for every task)
 docker_cleanup: images_keep            # Harbor removes the image it built

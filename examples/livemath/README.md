@@ -107,6 +107,9 @@ expected choice, as SkillOpt's fail reason does. A session that ran out of its t
 5. **The clean variant** is not the paper's: a set of its own, without the shortcut.
 
 The clean configs give the learner `utils/benchmark/task-info-clean/` (the clean set's months, no "stronger result"
-option). The clean runs of December 2026 (SkillOpt, GEPA and the baselines, with DeepSeek-V4.1-Flash and hy4-flash)
-used `task-info/`, the paper variant's description, which mentions that option; it names the option, not its answer,
-and every arm of those comparisons saw the same text.
+option). Clean-set runs made before this change gave the learner `task-info/`, the paper variant's description, which
+mentions that option; it names the option, not its answer, and every arm of such a comparison saw the same text.
+
+**Upstream licence.** The questions are LiveMathematicianBench's (its Hugging Face dataset, under the terms on its
+dataset card); the split ids, harness text and scorer come from SkillOpt (MIT, Copyright (c) 2026 Microsoft
+Corporation).

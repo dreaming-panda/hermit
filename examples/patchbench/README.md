@@ -13,8 +13,8 @@ solve ~59% of its 213 tasks.
 | file | what |
 |---|---|
 | `benchmark.yaml` | the 73-task subset (`subset.txt`), split 20/10/43 (seed 42, by CWE), Modal sandboxes |
-| `baseline_opencode_go.yaml` | OpenCode 2.2.6 + DeepSeek V4.1 Flash (OpenCode Go), no adapter; the pilot is its run on `splits/val.txt` |
-| `skillopt_opencode_go.yaml`, `gepa_opencode_go.yaml` | SkillOpt (paper hyperparameters), GEPA (defaults, 72 h hard stop) |
+| `baseline_opencode_go.yaml` | OpenCode 2.2.6 + DeepSeek V4.1 Flash (OpenCode Go), no adapter |
+| `skillopt_opencode_go.yaml`, `gepa_opencode_go.yaml` | SkillOpt (paper hyperparameters, no time limit), GEPA (defaults, 72 h hard stop) |
 | `utils/convert.py` | `registry` (digests, image configs), `select` (`subset.txt`), `convert` (subset, or `--all`: 213) |
 | `utils/pb_grade.py` | the grader, copied into each task's `tests/` |
 | `utils/oracle.py`, `utils/oracle/` | Harbor's oracle and nop agents on local Docker (reference, nop, harness edit, shortcut) |
@@ -53,9 +53,11 @@ offline; libxml2-25014: Modal's image build failed); one task of each twin group
 transplant commit, or the same changed lines context aside: 33 groups of 2-8 tasks in the 213), at most 8 a project.
 73 tasks in 15 projects (no more are eligible), 91 GB of images. Each task is its own group, so prepare's split
 (stratified by CWE) keeps groups whole; projects are shared between splits, as in the paper. Harbor's oracle solved
-64 of the first 85-task pick on Modal (2026-12-17); every task it failed is out or fixed (see below). Its run on
-this subset found open62541-20061's unit tests hanging offline as well (the reference patch: `unittest_missing` 3):
-out, and open62541-20062 (its twin group's other eligible task) in its place, so the split moved (2026-12-19).
+64 of an earlier 85-task pick on Modal; every task it failed is out or fixed (see below). Its run on this subset
+found open62541-20061's unit tests hanging offline as well (the reference patch: `unittest_missing` 3): it is out, and
+open62541-20062 (its twin group's other eligible task) is in its place. **The split was redrawn** with that swap (it
+changed the CWE strata), so runs before the swap used a different test set; compare only runs on the current
+`splits/`.
 
 ## A task
 
@@ -122,6 +124,13 @@ for three failing attempts), `replay` 900 s + 0.2 s an input, `verify` 2,700 s +
 10. **Parsers** ported to Python 3.5 (the oldest images); checked against PatchBench's own on real outputs.
 11. **The subset** and its split; PatchBench has neither.
 
+**Budgets.** The SkillOpt config sets no time limit (`hours: null`: it runs its epochs to the end), while the GEPA
+config stops at 72 h: compare the two at the budgets each actually used.
+
+**Upstream licence.** PatchBench is MIT-licensed (Copyright (c) 2026 AI Security Lab @ UMD); `utils/pb_grade.py` ports
+its parsers and `utils/convert.py` runs its code, so its notice is kept in [`NOTICE`](NOTICE). The task images
+(`b4drequest/vulpatch`) and the OSS-Fuzz projects in them keep their own licences.
+
 ## Checks without a model
 
 ```bash
@@ -130,7 +139,7 @@ python -I examples/patchbench/utils/oracle.py run --work /tmp/pb-oracle
 python -I examples/patchbench/utils/oracle.py clean --work /tmp/pb-oracle
 ```
 
-Harbor trials on local Docker (separate verifier, artifacts; 2026-12-17):
+Harbor trials on local Docker (separate verifier, artifacts):
 
 | task | reference (+ agent-side build) | nop | harness edit | shortcut |
 |---|---|---|---|---|

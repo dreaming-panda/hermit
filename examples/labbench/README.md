@@ -46,8 +46,8 @@ answer, the right choice's text. Skills learned on these tasks found it and fetc
 on an allowlist of PyPI alone (`pypi.org`, `files.pythonhosted.org`, `*.pypi.org`, so `pip install pillow` still
 works); Hermit adds the hosts of the agent's own model. The image's build, the container's start (the shuffle) and the
 verifier keep the task's network. `modal/` runs the same patch before its own (`modal/patches.py`), each set in a data
-directory of its own. Results from before this change, E12 and E18 and hy4, ran with the network open; their test
-evaluations were audited and fetched no answer key, and a rerun with the network closed is planned. What the patch
+directory of its own. Earlier runs, before this change, had the network open; their test
+evaluations were audited and fetched no answer key. What the patch
 leaves open: the verifier runs in the agent's container, with the container's `python3`
 and the mapping in `/app`, which the agent, root in `python:3.11-slim`, can change; nothing here checks for that, and
 SkillOpt's learners read the verifier's output.

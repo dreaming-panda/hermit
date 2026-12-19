@@ -92,11 +92,11 @@ OPENCODE_STEP = (
 HEAVY = {"ffmpeg", "skia", "gdal", "wireshark", "php-src", "libjxl", "arrow", "rdkit", "serenity", "imagemagick",
          "wolfssl"}                              # the longest builds (the largest images)
 NO_OFFLINE_TESTS = {"opensc", "wasm3", "librawspeed",      # clone, download at test time
-                    "gpac", "wolfmqtt", "fluent-bit"}       # Modal oracle 2026-12-17: gpac's testsuite fetches its
+                    "gpac", "wolfmqtt", "fluent-bit"}       # Harbor's oracle on Modal: gpac's testsuite fetches its
                                                             # media, wolfMQTT's client test a public broker, fluent-bit
                                                             # an IPv6 loopback the sandbox lacks
 EXCLUDED_ARCH = {"i386"}           # Modal's gVisor runs no 32-bit x86 program (arch.json, from each image's vulpatch)
-# Tasks Harbor's oracle (the reference patch) did not solve on Modal (2026-12-17), for a cause no conversion fixes
+# Tasks Harbor's oracle (the reference patch) did not solve on Modal, for a cause no conversion fixes
 ORACLE_EXCLUDED = {
     "20061", "20810", "21464",     # open62541: client_async_connect hangs with no network (unit tests time out)
     "25014",                       # libxml2: Modal's image build failed (log not available); 74,525 benign inputs
