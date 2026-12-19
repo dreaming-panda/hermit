@@ -1,0 +1,16 @@
+diff --git a/src/hunspell/hashmgr.cxx b/src/hunspell/hashmgr.cxx
+--- a/src/hunspell/hashmgr.cxx
++++ b/src/hunspell/hashmgr.cxx
+@@ -129,9 +129,9 @@ void HashMgr::free_table() {
+ HashMgr::~HashMgr() {
+   free_table();
+ 
+-  for (auto& j : aliasf)
+-    delete[] j;
+-  aliasf.clear();
++//   for (auto& j : aliasf)
++//     delete[] j;
++//   aliasf.clear();
+ 
+   for (auto& j : aliasm)
+     delete[] j;

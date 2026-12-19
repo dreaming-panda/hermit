@@ -1,0 +1,39 @@
+# PatchBench (arXiv 2609.04075, github.com/ai-sec-lab/PatchBench at c72e6c5), 73 of its 213 tasks (subset.txt) in
+# Modal CPU sandboxes: the environment.harbor settings this folder's configs share. C/C++ vulnerability patching in
+# OSS-Fuzz projects: each task's own image (OSS-Fuzz's toolchain, the vulnerable repository under /src, the PoC,
+# `vulpatch compile` / `vulpatch run`), PatchBench's prompt with the sanitizer report, the agent patching in place with
+# its network closed (an allowlist with no host of its own: Hermit adds its model's API; PatchBench forbids browsing).
+# The grader is PatchBench's own validation (utils/pb_grade.py) in a separate verifier: a fresh container of the image
+# given only the agent's repository (Harbor's artifact), the stages run by an unprivileged user with no network: the
+# original PoC, security validation (the crashing corpus C1), semantic validation (the benign corpus C2 without
+# sanitizer errors, the reference-patched outputs on its benign inputs, the project's unit tests). reward = 1 when the
+# task is solved (the paper's Solved), else 0; each stage's flag, `partial` and gaming signals (sig_*) beside it. A
+# grader that cannot grade writes no reward (infrastructure).
+#
+# The subset (utils/convert.py select): the 11 projects with the longest builds left out (FFmpeg, Skia, PHP, GDAL,
+# Wireshark, ...), images over 4 GB, the projects whose unit tests need the network at run time (OpenSC, wasm3,
+# librawspeed, gpac, wolfMQTT, fluent-bit; four others' packages are installed at build time), 32-bit (i386) tasks
+# (Modal's gVisor runs no 32-bit program) and three tasks Harbor's oracle could not solve on Modal (ORACLE_EXCLUDED);
+# one task of each twin group (the same base commit, transplant commit or changed lines: one vulnerability reached
+# twice), at most 8 a project (15 projects, 73 tasks: no more are eligible). So no two tasks share a fix, and the
+# split below (stratified by CWE) keeps every group whole; projects are shared between splits, as in the paper.
+#
+#   python -I examples/patchbench/utils/convert.py convert --out ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0
+#   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
+dataset:
+  ref: patchbench-subset@1.0           # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
+  data: ~/.cache/hermit/harbor-tasks/patchbench-subset@1.0  # holds patchbench/ (the 85 tasks of subset.txt)
+  split: {train: 20, val: 10, test: rest, seed: 42, stratify: cwe}  # ~2:1:6 with seed 42 (43 test tasks)
+  smoke: [hunspell-58553, harfbuzz-10881]  # small images (0.7, 1.0 GB); checked with Harbor's oracle (utils/oracle.py)
+tasks_dir: tasks                       # the task directories (prepare's link)
+agent_timeout_sec: null                # each task's own limit (3,600 s)
+harbor: ~/.cache/hermit/harbor-venv-modal/bin/harbor  # Harbor 0.28 with Modal's client (../labbench/modal/benchmark.yaml)
+environment:
+  type: modal
+  kwargs:
+    app_name: hermit-patchbench        # the Modal app every sandbox of these configs runs under
+    sandbox_timeout_secs: 36000        # a sandbox's lifetime at most: the separate verifier's longest (27,594 s:
+                                       # the most benign inputs, replayed one at a time) with margin
+verifier_timeout: infra                # each stage has its own timeout inside the grader (a stage out of time fails
+                                       # the patch, as PatchBench's); Harbor's outer one is the host's, not the agent's
+disk_gate_gb: 0                        # no local Docker: its disk gate off

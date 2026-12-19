@@ -1,0 +1,13 @@
+diff --git a/parser.c b/parser.c
+index 4569319..3b55c28 100644
+--- a/parser.c
++++ b/parser.c
+@@ -3451,6 +3451,8 @@ xmlParseNCNameComplex(xmlParserCtxtPtr ctxt) {
+         xmlFatalErr(ctxt, XML_ERR_NAME_TOO_LONG, "NCName");
+         return(ret);
+     }
++    if ((ctxt->input->end - BASE_PTR) < (ptrdiff_t) (startPosition + len))
++        return(ret);
+     ret = xmlDictLookupHashed(ctxt->dict, (BASE_PTR + startPosition), len);
+     if (ret.name == NULL)
+         xmlErrMemory(ctxt);
