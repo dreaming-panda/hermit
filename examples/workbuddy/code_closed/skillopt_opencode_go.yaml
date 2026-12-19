@@ -1,0 +1,70 @@
+# WorkBuddy Bench Code with SkillOpt, the agent's network closed (benchmark.yaml: only its model's API): the setting of
+# ../code/skillopt_opencode_go.yaml (24 train, 8 validation, 48 test; the paper's SkillOpt hyperparameters; OpenCode
+# 2.2.6 with DeepSeek V4.1 Flash on OpenCode Go acting and learning), on the closed task set, so that it compares with
+# gepa_opencode_go.yaml and baseline_opencode_go.yaml here (E13 Code's agent had the public network).
+#
+#   python -m hermit.harbor.dataset prepare examples/workbuddy/code_closed/benchmark.yaml
+#   hermit train --config examples/workbuddy/code_closed/skillopt_opencode_go.yaml        # again to resume
+#   hermit eval  --config examples/workbuddy/code_closed/skillopt_opencode_go.yaml --adapter final
+data:
+  tasks: tasks.jsonl
+  train: splits/train.txt              # 24 tasks
+  val: splits/val.txt                  # 8 tasks: the gate
+  test: splits/test.txt                # 48 tasks
+  step_size: 40                        # every training task, one step an epoch
+  shuffle_seed: 42
+task_info: ../utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the tasks' own limits and network
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-code-closed-opencode-go
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: the reward
+  name: environment
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first
+evolver:
+  name: skillopt
+  params:
+    total_steps: 4                     # 4 epochs of one step: the learning rate's cosine from 4 to 2
+    minibatch_size: 8
+    merge_batch_size: 8
+    analyst_workers: 8                 # half the paper's 16: the learner shares the Go plan with the agent
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    use_gate: true                     # strict: a candidate must beat the current skill on validation
+    gate_metric: soft                  # the mean reward (the fraction of a task's checks that pass)
+    success_score: 1.0                 # a success, for the analysts and the slow update: every check passes
+    slow_update_samples: 20            # from epoch 2, at its end: the last two epochs' skills on 20 training tasks
+    slow_update_gate: true
+    use_meta_skill: true
+    trajectory_view: paper
+    codex_trace_to_optimizer: false
+    promote_final: false
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-skillopt
+  epochs: 4
+  save_freq: {steps: 1}
+  call_timeout_min: 10080
+  budget: {usd: null, tokens: null, hours: null}
+eval:
+  repeats: 1

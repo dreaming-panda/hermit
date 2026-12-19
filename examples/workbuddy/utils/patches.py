@@ -410,3 +410,29 @@ def patch_security(tasks: Path) -> str:
         test.chmod(0o755)
     return (f"multi-step set aside: {set_aside}; Dockerfile: {len(edits)} with OpenCode 2.2.6, {already} already; "
             f"test.sh: {len(wraps)} wrapped, {kept} already")
+
+
+AGENT_CLOSED = "# Hermit: the agent phase reaches only its model (examples/workbuddy/utils/patches.py:patch_code_closed)"
+
+
+def patch_code_closed(tasks: Path) -> str:
+    """patch_code, then each task's agent phase on an allowlist with no host of its own, so the agent reaches only
+    its model's API (Hermit adds those hosts: harbor.py, allowed_hosts). The release gives the agent the public
+    network ([environment] network_mode = "public", no [agent] setting), and a SkillOpt skill learned on it fetched
+    the upstream project's fix from raw.githubusercontent.com in 17 of 48 test tasks (E13 Code): with the network
+    closed, a gain is the agent's own work. Build and grading keep the task's network. Idempotent."""
+    note = patch_code(tasks)
+    closed = already = 0
+    for toml in sorted(tasks.glob("*/task.toml")):
+        text = toml.read_text()
+        if AGENT_CLOSED in text:
+            already += 1
+            continue
+        head, sep, rest = text.partition("\n[agent]\n")
+        if not sep:
+            raise SystemExit(f"{toml}: no [agent] table to close")
+        if re.search(r"^network_mode\s*=", rest.split("\n[", 1)[0], re.MULTILINE):
+            raise SystemExit(f"{toml}: its [agent] table already sets a network")
+        toml.write_text(f'{head}{sep}{AGENT_CLOSED}\nnetwork_mode = "allowlist"\nallowed_hosts = []\n{rest}')
+        closed += 1
+    return f"{note}; agent network closed: {closed}, {already} already"

@@ -1,0 +1,62 @@
+# WorkBuddy Bench Security with GEPA in Modal CPU sandboxes, on par with skillopt_opencode_go.yaml (E13): the same 51
+# tasks and split (15 train, 5 validation, 31 test, stratified by category), empty start, OpenCode 2.2.6 with DeepSeek
+# V4.1 Flash on OpenCode Go acting and learning, each task's own limits and network (agent allowlist), 4 epochs; GEPA's
+# defaults in place of SkillOpt (minibatches of 3: 20 steps). The tasks keep the release's verifiers, including the
+# idea/trigger_summary mismatch E13 exploited, so both methods meet the same grader; both are to be rescored with it
+# neutralized.
+#
+#   hermit train --config examples/workbuddy/security/gepa_opencode_go.yaml        # again to resume
+#   hermit eval  --config examples/workbuddy/security/gepa_opencode_go.yaml --adapter final
+data:
+  tasks: tasks.jsonl
+  train: splits/train.txt              # 15 tasks
+  val: splits/val.txt                  # 5 tasks: the gate
+  test: splits/test.txt                # 31 tasks
+  step_size: 3                         # GEPA's reflection minibatch (its default)
+  shuffle_seed: 42
+task_info: ../utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the tasks' own limits and network
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-security-opencode-go-gepa
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: the reward
+  name: environment
+template: prompt-only@1.0              # the skill is ADAPTER.md, with no instructions at first
+evolver:
+  name: gepa
+  params:                              # GEPA's defaults (hermit/agent/evolver/methods/gepa/evolver.yaml), seeded
+    candidate_selection_strategy: pareto        # the next parent from the per-task validation leaders
+    acceptance_criterion: strict_improvement    # a child must beat its parent on the step's minibatch
+    skip_perfect_score: true                    # no reflection when the parent solved the whole minibatch
+    perfect_score: 1.0
+    trace_chars: 12000
+    trace_reasoning: true                       # GEPA's default: the DeepSeek agent's logged reasoning in the
+                                                # trajectories (never a Claude agent's: evolver.py claude_actor)
+    seed: 42
+llm:                                   # the learner: the acting model, one text-only OpenCode session per chat call
+  cli: opencode
+  model: deepseek-v4.1-flash
+  login: opencode-go
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-gepa
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-gepa
+  epochs: 4
+  save_freq: {steps: 1}
+  call_timeout_min: 10080
+  budget: {usd: null, tokens: null, hours: 72}   # a hard stop
+eval:
+  repeats: 1

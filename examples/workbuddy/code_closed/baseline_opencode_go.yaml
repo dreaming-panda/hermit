@@ -1,0 +1,32 @@
+# WorkBuddy Bench Code (agent network closed: benchmark.yaml) in Modal CPU sandboxes, the baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6
+# with DeepSeek V4.1 Flash (medium effort) and no adapter, on the 48 test tasks, once each, each task's own time.
+#
+#   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
+#   python -m hermit.harbor.dataset prepare examples/workbuddy/code_closed/benchmark.yaml
+#   hermit eval --config examples/workbuddy/code_closed/baseline_opencode_go.yaml --adapter none \
+#       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
+#   hermit eval --config examples/workbuddy/code_closed/baseline_opencode_go.yaml --adapter none
+data:
+  tasks: tasks.jsonl
+  train: splits/smoke.txt              # placeholder: hermit eval trains nothing
+  test: splits/test.txt                # 48 tasks
+task_info: ../utils/task-info
+agent:
+  base: opencode                       # OpenCode in each task's Modal sandbox, on the image's PATH
+  concurrency: 16                      # sandboxes on Modal: the Go plan's windows are the limit
+  model: {name: deepseek-v4.1-flash, login: opencode-go, effort: medium}  # the Go subscription's plan, shared
+  opencode: {web_search: false}
+environment:
+  harbor:
+    benchmark: benchmark.yaml          # Modal: Harbor 0.28's venv, the tasks' own limits and network
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-code-closed-opencode-go
+judge:
+  path: hermit.task.verify            # Harbor's verifier, in the task's sandbox: the reward
+  name: environment
+template: prompt-only@1.0              # placeholder
+evolver: {name: eval-only}             # placeholder: hermit train refuses this config
+trainer:
+  run_name: opencode-go-baseline
+  output_dir: runs
+eval:
+  repeats: 1
