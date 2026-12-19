@@ -16,10 +16,12 @@
 # (subset.txt: 73 tasks without them) is the old default. Twin groups (the same base commit, transplant commit or
 # changed lines: one vulnerability reached twice; task.toml's twin_group) are kept in one split each.
 #
-#   python -I examples/patchbench/utils/convert.py convert --skeleton --out ~/.cache/hermit/harbor-tasks/patchbench-all@1.0
+#   U=examples/patchbench/utils/convert.py
+#   D=~/.cache/hermit/harbor-tasks/patchbench-all@1.0   # the data directory below
+#   python -I $U convert --skeleton --out $D
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml     # no corpora needed
-#   python -I examples/patchbench/utils/convert.py fetch                           # the corpora, on demand
-#   python -I examples/patchbench/utils/convert.py convert --split smoke --out ~/.cache/hermit/harbor-tasks/patchbench-all@1.0
+#   python -I $U fetch                    # the corpora, on demand: prints the curl commands of the two archives
+#   python -I $U convert --split smoke --out $D                                    # a split's tasks with their corpora
 dataset:
   ref: patchbench-all@1.0              # not in Harbor's registry: the tasks are written in `data` by utils/convert.py
   data: ~/.cache/hermit/harbor-tasks/patchbench-all@1.0  # holds patchbench-all/ (the 213 tasks)
@@ -40,3 +42,9 @@ environment:
 verifier_timeout: infra                # each stage has its own timeout inside the grader (a stage out of time fails
                                        # the patch, as PatchBench's); Harbor's outer one is the host's, not the agent's
 disk_gate_gb: 0                        # no local Docker: its disk gate off
+required_files: [tests/corpus.tar.gz, tests/outputs.json]
+                                       # a run refuses to start while a task of its splits lacks its corpora (fetch,
+                                       # then convert --split first; missing_data: skip marks them unavailable instead)
+unavailable_file: runs/unavailable.json  # the tasks whose environment failed for good, shared by this folder's configs
+                                       # (baseline, SkillOpt, GEPA: the same tasks out of every arm); unavailable_after
+                                       # is Hermit's default, 2 such failures

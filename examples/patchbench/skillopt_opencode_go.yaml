@@ -4,10 +4,18 @@
 # learning). The reward is PatchBench's Solved (0/1), so the gate's soft metric is the solve rate; `partial` (PoC,
 # security, semantic) is beside it in each verdict.
 #
+#   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
+#   U=examples/patchbench/utils/convert.py
+#   D=~/.cache/hermit/harbor-tasks/patchbench-all@1.0   # benchmark.yaml's data directory
+#   python -I $U convert --skeleton --out $D            # every task, without its corpora: rows and splits
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
-#   python -I examples/patchbench/utils/convert.py convert --split train --out <data>   # and val, test: the corpora
+#   python -I $U fetch      # prints the curl commands for PatchBench's two Google Drive archives (~690 MB)
+#   python -I $U convert --split train --out $D && python -I $U convert --split val --out $D   # with corpora
+#   python -I $U convert --split test --out $D        # before the eval: a split without its corpora refuses to start
 #   hermit train --config examples/patchbench/skillopt_opencode_go.yaml        # again to resume
 #   hermit eval  --config examples/patchbench/skillopt_opencode_go.yaml --adapter final
+#   hermit eval  --config examples/patchbench/baseline_opencode_go.yaml --adapter none   # the baseline, then
+#   python -m hermit.harbor.report --paired runs/opencode-go-baseline/eval/none runs/opencode-go-skillopt/eval/final
 data:
   tasks: tasks.jsonl
   train: splits/train.txt              # 45 tasks

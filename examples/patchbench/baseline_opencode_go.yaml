@@ -1,11 +1,19 @@
-# PatchBench (benchmark.yaml: all 213 tasks in Modal CPU sandboxes, the agent's network closed, a separate verifier), the
-# baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash (medium effort) and no
-# adapter, once each, each task's own time. The reward is PatchBench's Solved (0/1): its mean is the paper's solve rate,
-# over the scored trials (a trial whose environment failed is unscored and counted apart, not a 0: README). The
-# tasks run must be converted with their corpora first (convert.py fetch, then convert --split <name>).
+# PatchBench (benchmark.yaml: all 213 tasks in Modal CPU sandboxes, the agent's network closed, a separate
+# verifier), the baseline with OpenCode on an OpenCode Go subscription: OpenCode 2.2.6 with DeepSeek V4.1 Flash
+# (medium effort) and no adapter, once each, each task's own time. The reward is PatchBench's Solved (0/1): its mean
+# is the paper's solve rate, over the scored trials (a trial whose environment failed is unscored and counted apart,
+# not a 0: README). The tasks run must be converted with their corpora first (convert.py fetch, then convert
+# --split <name>): an eval whose split holds a task without them refuses to start (benchmark.yaml's required_files).
+# Compare an optimized adapter's eval with this one paired, on the tasks scored in both: python -m hermit.harbor.report
+# --paired <this eval> <its eval>.
 #
 #   export OPENCODE_API_KEY=...  MODAL_TOKEN_ID=...  MODAL_TOKEN_SECRET=...
+#   U=examples/patchbench/utils/convert.py
+#   D=~/.cache/hermit/harbor-tasks/patchbench-all@1.0   # benchmark.yaml's data directory
+#   python -I $U convert --skeleton --out $D            # every task, without its corpora: rows and splits
 #   python -m hermit.harbor.dataset prepare examples/patchbench/benchmark.yaml
+#   python -I $U fetch      # prints the curl commands for PatchBench's two Google Drive archives (~690 MB)
+#   python -I $U convert --split smoke --out $D && python -I $U convert --split test --out $D   # with corpora
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none \
 #       data.test=splits/smoke.txt trainer.run_name=opencode-go-smoke     # two tasks first
 #   hermit eval --config examples/patchbench/baseline_opencode_go.yaml --adapter none \

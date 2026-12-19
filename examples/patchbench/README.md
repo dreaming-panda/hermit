@@ -46,9 +46,11 @@ python -I $U convert --split smoke --out $D    # a split's tasks with their corp
 ```
 
 A split's tasks are converted with their corpora when they are to be run: `convert --split <name>` rewrites those
-tasks only, nothing else in the data directory. A task still converted without them is refused by its grader
-(`grader_failed` with `environment_failed`: Hermit marks it unavailable for the run, it never scores 0), so convert
-the splits a config runs (train and val to train, test to evaluate) before it.
+tasks only, nothing else in the data directory. Convert the splits a config runs (train and val to train, test to
+evaluate) before it: benchmark.yaml's `required_files` names the corpus files, and a run whose splits hold a task
+without them refuses to start and names the tasks, before any agent session (`environment.harbor.missing_data=skip`
+marks such tasks unavailable and runs the rest instead). A task that reached a grader without its corpora all the
+same is refused there (`grader_failed` with `environment_failed`), never scored 0.
 
 **The lock.** `benchmark.yaml`'s `lock_skip` leaves `tests/corpus.tar.gz` and `tests/outputs.json` out of every
 task's digest (and the lock records it), so a task converted without its corpora and with them lock alike: `prepare`
@@ -81,11 +83,21 @@ known, expect: 32-bit (i386) builds and fuzz targets that do not execute under M
 unit tests that need the network or IPv6, or hang offline (the reference patch itself fails them); an image that does
 not build on Modal. Hermit counts such a trial as unscored infrastructure, never as the agent's 0: it is left out of
 every mean and counted apart (`hermit eval`'s summary, `python -m hermit.harbor.report`). Where the grader finds the
-environment at fault for good (the unpatched repository does not build either, a task without its corpora:
-`environment_failed`), or the image does not build, Hermit marks the task unavailable for the rest of the run
-(`environment.harbor.unavailable_after`, default 1; 0 disables) instead of running the agent on it again. A test that
-fails for the environment but leaves the unpatched build working scores the patch's 0 (PatchBench's own verdict):
-those tasks are the subset's exclusions above, and a run's per-task verdicts show them.
+environment at fault for good (the unpatched repository's build exits non-zero, never one that only ran out of its
+time; a task without its corpora: `environment_failed`), or the image does not build, Hermit runs the task again
+after `infra_wait_s` and, at the second such failure (`environment.harbor.unavailable_after`, Hermit's default 2; 0
+disables), marks it unavailable for the rest of the run instead of running the agent on it again; transient causes (a
+rate limit, a timeout, a refused connection, a 5xx) never mark a task. The unavailable tasks are kept in
+`runs/unavailable.json` (benchmark.yaml's `unavailable_file`), shared by the baseline, SkillOpt and GEPA configs, so a
+task out of one arm is out of the others; delete the file to try them again. A test that fails for the environment
+but leaves the unpatched build working scores the patch's 0 (PatchBench's own verdict): those tasks are the subset's
+exclusions above, and a run's per-task verdicts show them.
+
+**Comparing arms.** An unscored or unavailable trial is left out of `mean_score`, so two evals' means can be over
+different tasks. Compare arms paired, on the tasks scored in both: `python -m hermit.harbor.report --paired
+runs/opencode-go-baseline/eval/none runs/opencode-go-skillopt/eval/final` gives each arm's mean on the intersection
+and their unscored and unavailable counts; always report `mean_all` (unscored trials as 0) and those counts beside
+the means.
 
 ## A task
 
