@@ -486,7 +486,13 @@ the `dataset:` block of its benchmark file: the registry's tasks (`ref: <name>@<
 there from the same source), and beside the file `tasks` (a link to them: keep it out of git), `tasks.jsonl`, the
 splits (task counts, or `in_sample`), smoke rows and, with `image_sizes: true`, the images' sizes, checked against the
 lock beside the file (`hermit/harbor/dataset.py` has the block's keys). `dataset lock` records the sha256 of every task
-directory and `dataset check` compares; `dataset splits` writes deterministic train/val/test lists by task. A benchmark
+directory and `dataset check` compares; `dataset splits` writes deterministic train/val/test lists by task.
+`split: {train, val, test: rest, seed, stratify: <key>, group: <key>}` takes task counts; `stratify` gives each value of
+a task.toml `[metadata]` field its share of every split (largest remainders), and `group` keeps the tasks that share
+another field's value (a project, a shared fix) in one split: the groups, in a seeded order, fill train, then val,
+whole, and the rest go to test, each stratum (a group's most common value of `stratify`) filling its own share. A
+grouped split's sizes are approximate (within the largest group's size); prepare prints the actual ones and writes
+them to `splits/`. A benchmark
 of your own is written as task directories by your `utils/benchmark/prepare.py` (`write_task`; a verifier of its own
 goes into `tests/`, uploaded after the agent ran, so the answer is never where the agent can read it; see
 `examples/officeqa/utils/harbor/build_tasks.py`). A task set of task directories that Hermit runs in its own sandbox or

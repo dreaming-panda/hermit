@@ -35,7 +35,11 @@ the block), everything written beside that file:
       rollouts: 1                  # k > 1: rows <task>#1..k, a task's rows together
       split: {train: 50, val: 31, test: rest, seed: 0}   # task counts (test: rest = what train and val leave), or
                                    # in_sample: train and test are every row; stratify: a task.toml [metadata]
-                                   # field (each group's share in every split, largest remainders)
+                                   # field (each group's share in every split, largest remainders); group: a
+                                   # [metadata] field whose tasks go to one split together (a project, a shared
+                                   # fix: whole groups fill train, then val, the rest test; stratified by each
+                                   # group's majority stratum with stratify; the sizes approximate, the actual
+                                   # ones printed and in splits/)
       smoke: [figqa-0001]          # rows <task>#0 (splits/smoke.txt, in tasks.jsonl too): a smoke trial is never an
                                    # eval trial's row
       view: fields.py:public_task  # optional public row projection for tasks.jsonl, including smoke rows
@@ -204,17 +208,23 @@ def check_lock(tasks_dir: Path, lock_path: Path) -> list[str]:
 # ---- splits ------------------------------------------------------------------------------------------------------
 
 def split(tasks_dir: Path, *, train: int, test, seed: int = 0, val: int = 0,
-          stratify: str | None = None) -> dict[str, list[str]]:
+          stratify: str | None = None, group: str | None = None) -> dict[str, list[str]]:
     """A deterministic split of the task names: shuffled with `seed`, the first `train` for training, then `val`,
     then `test` (a number, or "rest": every task train and val leave). Rows of one task (its rollouts, its steps) go
     together; `index` expands names to rows. With `stratify`, a field of task.toml's [metadata] (a category): each
     group of tasks that share its value gives train and val their share of it (largest remainders, the same totals),
-    so that no group is left out of a split by chance."""
+    so that no group is left out of a split by chance. With `group`, another [metadata] field (a project, a shared
+    fix): the tasks that share its value go to one split together (group_split); the sizes are then approximate."""
     names = [t.name for t in task_dirs(tasks_dir)]
     train, val = _count(train, "train"), _count(val or 0, "val")
     test = len(names) - train - val if str(test) == "rest" else _count(test, "test")
     if test < 0 or train < 0 or val < 0 or train + val + test > len(names):
         raise ValueError(f"{train}+{val}+{test} tasks asked for, {len(names)} present")
+    if group:
+        meta = {name: _metadata(Path(tasks_dir) / name) for name in names}
+        return group_split(names, {n: m.get(group) for n, m in meta.items()},
+                           {n: m.get(stratify) for n, m in meta.items()} if stratify else None,
+                           train=train, val=val, test=None if str(test) == "rest" else test, seed=seed)
     rng = random.Random(seed)
     if not stratify:
         rng.shuffle(names)
@@ -235,6 +245,62 @@ def split(tasks_dir: Path, *, train: int, test, seed: int = 0, val: int = 0,
         for k in groups:
             taken[k] += share[k]
     return parts
+
+
+def group_split(names: list[str], groups: dict, strata: dict | None, *, train: int, val: int, test: int | None,
+                seed: int = 0) -> dict[str, list[str]]:
+    """Whole groups to splits: the tasks whose `groups` value (a [metadata] field: a project, a shared fix) is the same
+    go to one split together; a task with no value (missing or empty) is a group of its own. The groups, in a seeded
+    order (sorted by value, then shuffled with `seed`), fill train, then val, and the rest go to test (`test` None),
+    or to test up to its count (a number; the groups left over are in no split). A group is taken by a split while
+    taking it leaves the split's count no farther from its target than not taking it, so the sizes are approximate:
+    off by less than the largest group's size at most, and the caller reports the actual ones. With `strata` (each
+    task's [metadata] stratum, as `stratify`), a group's stratum is its tasks' most common one (a tie: the smallest
+    value), and each stratum fills its own share of every target (its tasks' share of all, largest remainders), so
+    that every stratum is in every split it is large enough for. Deterministic: the same tasks, values and seed give
+    the same split."""
+    members: dict[str, list[str]] = {}
+    for name in sorted(names):
+        value = groups.get(name)
+        key = f"group:{value}" if value not in (None, "") else f"task:{name}"
+        members.setdefault(key, []).append(name)
+    rng = random.Random(seed)
+    order = sorted(members)
+    rng.shuffle(order)
+    if strata is None:
+        by_stratum = {"": order}
+    else:
+        by_stratum = {}
+        for key in order:
+            counts: dict[str, int] = {}
+            for name in members[key]:
+                value = strata.get(name)
+                counts[str(value if value is not None else "")] = counts.get(str(value if value is not None else ""), 0) + 1
+            top = min(counts, key=lambda v: (-counts[v], v))
+            by_stratum.setdefault(top, []).append(key)
+    total = len(names)
+    sizes = {s: sum(len(members[k]) for k in keys) for s, keys in by_stratum.items()}
+    targets = {}
+    for part, want in (("train", train), ("val", val), ("test", test)):
+        if want is None:
+            continue
+        targets[part] = _shares(dict(sizes), {s: n * want / total for s, n in sizes.items()}, want, rng) \
+            if total else {s: 0 for s in sizes}
+    parts: dict[str, list[str]] = {"train": [], "val": [], "test": []}
+    for stratum in sorted(by_stratum):
+        taken = {"train": 0, "val": 0, "test": 0}
+        for key in by_stratum[stratum]:
+            size = len(members[key])
+            for part in ("train", "val", "test"):
+                if part not in targets:                  # test: rest, what train and val leave
+                    parts[part].extend(members[key])
+                    break
+                target = targets[part][stratum]
+                if abs(taken[part] + size - target) <= abs(taken[part] - target) and taken[part] < target:
+                    parts[part].extend(members[key])
+                    taken[part] += size
+                    break
+    return {k: sorted(v) for k, v in parts.items()}
 
 
 def _metadata(task: Path) -> dict:
@@ -423,10 +489,11 @@ def dataset_block(benchmark: Path) -> dict:
                          "the registry's @head, which moves)")
     split_spec = block.get("split", "in_sample")
     if split_spec != "in_sample" and not (isinstance(split_spec, dict) and set(split_spec) <= {"train", "val", "test",
-                                                                                                   "seed", "stratify"}
+                                                                                                   "seed", "stratify",
+                                                                                                   "group"}
                                           and "train" in split_spec and "test" in split_spec):
         raise ValueError("dataset.split is in_sample or {train, val, test (a number or rest), seed, stratify (a "
-                         "task.toml [metadata] field)}")
+                         "task.toml [metadata] field), group (a [metadata] field whose tasks stay in one split)}")
     return block
 
 
@@ -707,7 +774,8 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
         parts.update(train=ids, val=[], test=ids)
     else:
         names = split(tasks, train=split_spec["train"], val=split_spec.get("val", 0), test=split_spec["test"],
-                      seed=int(split_spec.get("seed", 0)), stratify=split_spec.get("stratify"))
+                      seed=int(split_spec.get("seed", 0)), stratify=split_spec.get("stratify"),
+                      group=split_spec.get("group"))
         parts.update({k: ids_for(rows, v) for k, v in names.items()})
     sizes = None
     if block.get("image_sizes"):
@@ -775,6 +843,8 @@ def main(argv=None) -> int:
     p.add_argument("--test", type=int, required=True)
     p.add_argument("--val", type=int, default=0)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--stratify", help="a task.toml [metadata] field: each of its values' share in every split")
+    p.add_argument("--group", help="a task.toml [metadata] field: tasks sharing its value stay in one split")
     p.add_argument("--rollouts", type=int, default=1)
     args = parser.parse_args(argv)
     if args.command == "prepare":
@@ -804,7 +874,8 @@ def main(argv=None) -> int:
         print("ok" if not problems else f"{len(problems)} problem(s)")
         return 1 if problems else 0
     elif args.command == "splits":
-        parts = split(args.tasks_dir, train=args.train, test=args.test, val=args.val, seed=args.seed)
+        parts = split(args.tasks_dir, train=args.train, test=args.test, val=args.val, seed=args.seed,
+                      stratify=args.stratify, group=args.group)
         rows = index(args.tasks_dir, rollouts=args.rollouts)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         for name, names in parts.items():

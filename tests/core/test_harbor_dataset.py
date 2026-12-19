@@ -1092,3 +1092,85 @@ def test_a_stratified_split_gives_every_group_its_share_and_the_same_totals(tmp_
     names = sorted(p.name for p in tmp_path.iterdir())
     random.Random(42).shuffle(names)
     assert plain["train"] == sorted(names[:15])                 # the unstratified split is the one it always was
+
+
+def _grouped_tasks(root: Path, sizes: dict, strata=("address", "memory", "undefined")) -> dict:
+    """Task directories in groups (`project` in [metadata]) of the given sizes, each task's `sanitizer` a stratum: the
+    group's first stratum for most of its tasks. Returns {task: project}."""
+    out = {}
+    for g, (project, n) in enumerate(sorted(sizes.items())):
+        for i in range(n):
+            task = root / f"{project}--{i:02d}"
+            (task / "tests").mkdir(parents=True)
+            (task / "instruction.md").write_text("do it\n")
+            (task / "tests" / "test.sh").write_text("#!/bin/bash\n")
+            stratum = strata[g % len(strata)] if i % 4 else strata[(g + 1) % len(strata)]
+            (task / "task.toml").write_text(f'[metadata]\nproject = "{project}"\nsanitizer = "{stratum}"\n')
+            out[task.name] = project
+    return out
+
+
+def test_a_grouped_split_keeps_each_group_in_one_split_seeded_and_near_its_sizes(tmp_path):
+    """split(group=field): the tasks sharing the field's value are in one split; whole groups fill train, then val,
+    the rest test; deterministic for a seed, another seed another split; the sizes near the asked ones (within the
+    largest group); a task without the field is a group of its own."""
+    from hermit.harbor.dataset import split
+    import random
+    rng = random.Random(7)
+    sizes = {f"p{i:02d}": rng.choice([1, 1, 2, 3, 5, 8]) for i in range(40)}
+    project = _grouped_tasks(tmp_path, sizes)
+    loose = tmp_path / "loose--00"                               # no project: its own group
+    (loose / "tests").mkdir(parents=True)
+    (loose / "instruction.md").write_text("x\n")
+    (loose / "tests" / "test.sh").write_text("#!/bin/bash\n")
+    (loose / "task.toml").write_text("[metadata]\nsanitizer = \"address\"\n")
+    total = len(project) + 1
+    train, val = round(total * 0.2), round(total * 0.1)
+    parts = split(tmp_path, train=train, val=val, test="rest", seed=42, group="project")
+    assert sorted(parts["train"] + parts["val"] + parts["test"]) == sorted([*project, "loose--00"])
+    where = {name: part for part, names in parts.items() for name in names}
+    for p in sizes:                                               # no project straddles two splits
+        assert len({where[n] for n, q in project.items() if q == p}) == 1
+    biggest = max(sizes.values())
+    assert abs(len(parts["train"]) - train) < biggest and abs(len(parts["val"]) - val) < biggest
+    assert split(tmp_path, train=train, val=val, test="rest", seed=42, group="project") == parts
+    assert split(tmp_path, train=train, val=val, test="rest", seed=1, group="project") != parts
+
+
+def test_a_grouped_split_stratified_gives_each_stratum_its_share_by_its_groups_majority(tmp_path):
+    """group with stratify: a group's stratum is its tasks' most common one; each stratum fills its share of train and
+    val with whole groups; the groups still never straddle splits; a numeric test leaves the groups over it out."""
+    from hermit.harbor.dataset import split
+    sizes = {f"p{i:02d}": 1 + i % 3 for i in range(60)}           # 1, 2, 3 tasks a project
+    project = _grouped_tasks(tmp_path, sizes)
+    total = len(project)
+    parts = split(tmp_path, train=total // 5, val=total // 10, test="rest", seed=42, group="project",
+                  stratify="sanitizer")
+    where = {name: part for part, names in parts.items() for name in names}
+    assert set(where) == set(project)
+    for p in sizes:
+        assert len({where[n] for n, q in project.items() if q == p}) == 1
+    import tomllib
+    majority = {}
+    for p in sizes:
+        values = [tomllib.loads((tmp_path / n / "task.toml").read_text())["metadata"]["sanitizer"]
+                  for n, q in project.items() if q == p]
+        majority[p] = min(set(values), key=lambda v: (-values.count(v), v))
+    for stratum in set(majority.values()):
+        in_stratum = [n for n, q in project.items() if majority[q] == stratum]
+        train_share = sum(1 for n in in_stratum if where[n] == "train")
+        assert train_share >= 1 and abs(train_share - len(in_stratum) / 5) <= 3      # within its largest group
+    numeric = split(tmp_path, train=total // 5, val=total // 10, test=total // 5, seed=42, group="project",
+                    stratify="sanitizer")
+    assert numeric["train"] == parts["train"] and numeric["val"] == parts["val"]
+    assert len(numeric["test"]) < len(parts["test"]) and set(numeric["test"]) <= set(parts["test"])
+
+
+def test_prepare_takes_a_grouped_split_from_the_dataset_block(tmp_path):
+    """dataset.split.group is a key of the block (an unknown one is still refused)."""
+    bench = tmp_path / "benchmark.yaml"
+    bench.write_text("dataset:\n  ref: demo@1\n  split: {train: 2, val: 1, test: rest, seed: 0, group: project}\n")
+    assert dataset.dataset_block(bench)["split"]["group"] == "project"
+    bench.write_text("dataset:\n  ref: demo@1\n  split: {train: 2, test: rest, groups: project}\n")
+    with pytest.raises(ValueError, match="group"):
+        dataset.dataset_block(bench)
