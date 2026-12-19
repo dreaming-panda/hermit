@@ -40,10 +40,20 @@ def task_text(task: dict) -> str:
     return json.dumps(fields, ensure_ascii=False)
 
 
-def trajectory_text(record: dict, step_dir: Path) -> str:
+def claude_actor(record: dict) -> bool:
+    """Whether a Claude model acted in this run (its pipeline's backend and model): its thinking is not put in a
+    prompt (to any learner, a Claude one included), so a reflection never reads as a request for Claude's reasoning."""
+    extra = record.get("pipeline_extra") or {}
+    names = " ".join(str(extra.get(k) or "") for k in ("backend", "model")).lower()
+    return "claude" in names or "anthropic" in names
+
+
+def trajectory_text(record: dict, step_dir: Path, reasoning: bool = True) -> str:
     """The run as text: the messages the pipeline returned, else its host's stream as steps (hermit.agent.base.trajectory),
     else its log files. The system prompt (the instructions under test) and the first user message (the task) are
-    left out: the reflection prompt shows both already."""
+    left out: the reflection prompt shows both already. `reasoning`: a host stream's reasoning steps too (their last
+    1,000 characters each), else none of them (as SkillOpt's trajectories, hermit's skillopt evolver: host_entries);
+    never a Claude agent's (claude_actor)."""
     lines, task_seen = [], False
     for m in record.get("messages") or []:
         if m.get("role") == "system":
@@ -63,6 +73,8 @@ def trajectory_text(record: dict, step_dir: Path) -> str:
         root = step_dir / record["trajectory"]
         steps = trajectory.log_steps(root)
         if steps is not None:
+            if not reasoning or claude_actor(record):
+                steps = [s for s in steps if s.kind != "reasoning"]
             return trajectory.text(steps, message=4000, reasoning=1000, command=1000, output=2000, other=1000)
         for f in sorted(p for p in root.rglob("*") if p.is_file()):
             lines.append(f.read_text(errors="replace"))
@@ -117,7 +129,7 @@ class GEPAEvolver(Evolver):
                         "Generated Outputs": {
                             "Final answer": str(r.get("output") or "(no final answer)"),
                             "Run status": r.get("status", ""),
-                            "Agent trajectory": clip_middle(trajectory_text(r, current),
+                            "Agent trajectory": clip_middle(trajectory_text(r, current, bool(p.get("trace_reasoning", True))),
                                                             int(p.get("trace_chars", 12000)))},
                         "Feedback": f"Score {r['judge']['score']:g}. {r['judge'].get('feedback', '')}"}
                        for r in records]

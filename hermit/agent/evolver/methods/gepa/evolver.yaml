@@ -9,6 +9,8 @@ params:
   perfect_score: 1.0
   acceptance_criterion: strict_improvement    # or improvement_or_equal
   trace_chars: 12000                          # characters of each trajectory shown to the model
+  trace_reasoning: true                       # the agent's logged reasoning steps in it too (false: actions,
+                                              # outputs and messages only, as SkillOpt's); never a Claude agent's
   reflection_prompt_template: ""              # empty: GEPA's default (needs <curr_param> and <side_info>)
   max_tokens: 32000
   temperature: null                           # null: the endpoint's default
