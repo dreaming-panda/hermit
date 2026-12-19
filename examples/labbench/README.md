@@ -122,11 +122,10 @@ A resumed run runs the step it stopped in again, its rollouts and its validation
 A learner's call waits for the plan's window however long it holds (`llm.plan_max_wait_s: null`);
 `trainer.call_timeout_min` (a week) still bounds a step.
 
-SkillOpt's validations (the starting skill's, each gate's and the slow update's comparison) score a trial that is not
-the agent's result (infra) 0, as a failed one: one in the starting skill's validation lowers the bar for the whole run
-(SkillOpt keeps that score), one in a candidate's can get it rejected. `hermit eval` counts such a trial as 0 in
-`mean_score` too, and `python -m hermit.harbor.report` (and `utils/figures.py`) leaves it out of its `pass_at_1` and
-counts it (`infra`): report that accuracy, and give that count beside each number.
+A trial that is not the agent's result (infra) is no score: SkillOpt's validations (the starting skill's, each gate's
+and the slow update's comparison) are over the scored trials, `hermit eval` counts it (`unscored`) and leaves it out
+of `mean_score` (`mean_all` counts it 0), and `python -m hermit.harbor.report` (and `utils/figures.py`) leaves it out
+of its `pass_at_1` and counts it (`infra`): report that accuracy, and give that count beside each number.
 
 ## Results
 

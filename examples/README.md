@@ -143,8 +143,11 @@ ran no test, its session never started) runs again in a fresh environment, twice
 (`environment.harbor.infra_retries`, `infra_wait_s`), unless it is one that does not run again (a disk gate that waited
 its time out, a provider's refusal of the run's configuration, DeepSWE's grader crash:
 [DeepSWE](deepswe/README.md#how-a-task-is-graded)); one still infra is a failed run, counted among `hermit
-eval`'s `errors` and as 0 in its `mean_score`, and `python -m hermit.harbor.report <eval
-folder>` gives the eval's pass@1 over the runs that are the agent's result, with the infra ones counted apart. Run
+eval`'s `errors` and `unscored` and left out of its `mean_score`, and `python -m hermit.harbor.report <eval
+folder>` gives the eval's pass@1 over the runs that are the agent's result, with the infra ones counted apart. A task
+whose environment fails deterministically (its image does not build, an exec format error, a grader's
+`environment_failed`) is not run again and is unavailable for the rest of the run
+(`environment.harbor.unavailable_after`). Run
 again, `hermit train` resumes after its last finished step and `hermit eval` runs all of its tasks again. A lost
 sign-in ends the run (`LoginFailed`): sign in again and run the command again. A plan's usage limit ends nothing on
 these configs' logins: the sessions wait for the plan's window, then run.

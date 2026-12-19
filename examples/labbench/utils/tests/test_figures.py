@@ -53,8 +53,9 @@ def test_an_evals_figures_on_the_rows_are_the_harbor_reports(tmp_path):
     results.write_text("".join(json.dumps(r) + "\n" for r in rows))
     (tmp_path / "summary.json").write_text(json.dumps({"tasks": 4, "repeats": 1}))      # hermit eval's, at its end
     got = load().score(results, ["figqa-0002", "figqa-0003", "figqa-0004", "figqa-0009"])
-    assert got == {"rows": 4, "missing": 1, "trials": 3, "scored": 2, "infra": 1, "failed": 0, "pass_at_1": 0.5,
-                   "mean_scored": 0.5, "mean_all": pytest.approx(1 / 3), "finished": True}
+    assert got == {"rows": 4, "missing": 1, "trials": 3, "scored": 2, "infra": 1, "unavailable": 0, "failed": 0,
+                   "pass_at_1": 0.5, "mean_scored": 0.5, "mean_score": 0.5, "mean_all": pytest.approx(1 / 3),
+                   "finished": True}
     (tmp_path / "summary.json").write_text(json.dumps({"tasks": 5, "repeats": 1}))      # one it did not finish
     got = load().score(results, ["figqa-0002", "figqa-0003", "figqa-0004", "figqa-0009"])
     assert got["finished"] is False and "counts 5 trials" in got["unfinished"]
