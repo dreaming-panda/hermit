@@ -14,6 +14,7 @@ import traceback
 from hermit.agent.base.interface import LoginFailed, login_failure
 from hermit.common import RunOutput
 from hermit.task import Task, as_task, judge_verifier
+from hermit.task.verify import Unscored
 from hermit.trainer.budget import Budget, BudgetExceeded
 
 
@@ -103,6 +104,8 @@ def _read(out: RunOutput, env, task: Task, begun: float) -> RunOutput:
     out.extra = {**extra, "verified": verdict, **_status(extra, verdict)}
     if verdict["status"] == "infra":
         out.extra["unscored"] = verdict["failure_cause"] or "infra"
+        if verdict.get("deterministic"):                 # its environment fails every run alike (harbor_errors)
+            out.extra["deterministic"] = verdict["deterministic"]
     return out
 
 
@@ -223,6 +226,13 @@ def environment_rollout(task: Task, given: dict, adapter: Path | None, pipeline,
     from hermit.agent.model.usage import Attempts
     attempts, retries = Attempts(), Retries(environments)
     stopping = retries.stopping
+    memo = getattr(environments, "memo", None)
+    marked = memo.unavailable(task.id) if memo is not None else None
+    if marked:                                           # its environment failed deterministically before: not run
+        out = _infra_output(task, "unavailable", f"the task is unavailable in this run: {marked.get('reason')}"
+                            + (f" ({marked['message']})" if marked.get("message") else ""), started, ran=False)
+        out.extra["unavailable"] = str(marked.get("reason") or "unavailable")
+        return out
     while True:
         if stopping is not None and stopping.is_set():   # the run ended: no environment starts for this task
             raise LoginFailed("the run ended (a lost sign-in or the account's limit) before the task started")
@@ -239,6 +249,17 @@ def environment_rollout(task: Task, given: dict, adapter: Path | None, pipeline,
         out, final, said_by_agent = run
         _scrub_log(out)                                  # the log the record names, scrubbed of the run's keys
         attempts.add(out)
+        lasting = out.extra.get("deterministic") if out.extra.get("unscored") is not None else None
+        if lasting and memo is not None and memo.enabled:   # run again, it would fail alike: not run again
+            message = str(out.extra.get("exception_message") or
+                          (out.extra.get("verified") or {}).get("exception_message") or "")
+            now = memo.failed(task.id, lasting, message)
+            print(f"hermit {task.id}: its environment failed deterministically ({lasting}); not run again"
+                  + ("; unavailable for the rest of the run" if now else ""), file=sys.stderr, flush=True)
+            done = attempts.output()
+            if now:
+                done.extra = {**(done.extra or {}), "unavailable": lasting}
+            return done
         state, wait = retries.next(out, final, said_by_agent)
         if state in (DONE, STOP):
             return attempts.output()
@@ -322,6 +343,11 @@ def _environment_run(task: Task, given: dict, adapter: Path | None, pipeline, en
         if exc.cause == "stopped":                       # the run ended (another task's lost sign-in)
             raise LoginFailed(str(exc)) from None
         out = _infra_output(task, exc.cause, str(exc), begun, ran=False)
+        from hermit.environment.harbor_errors import deterministic
+        lasting = deterministic(getattr(exc, "kind", None), str(exc)) if exc.cause not in ("disk", "host_failed") \
+            else None
+        if lasting:                                      # its image did not build, a program there cannot execute
+            out.extra["deterministic"] = lasting
     except ValueError as exc:                            # no task directory: the task set's, not the environment's
         return _failed_record(task, given, started, exc, "the task's environment could not be given")
     except OSError as exc:                               # this machine's, the environment's teardown among it
@@ -342,10 +368,20 @@ def _judged(task: Task, given: dict, out: RunOutput, verify, started: float) -> 
     except Exception as exc:
         judged = {"score": 0.0, "feedback": f"the judge failed: {type(exc).__name__}: {exc}"}
         status, error = "judge_error", f"{type(exc).__name__}: {exc}"
+        refused = isinstance(exc, Unscored)
+    else:
+        refused = False
+    extra = out.extra or {}
+    # not the agent's result (its environment's: infra after the runs again, or a task the run marked unavailable; or
+    # a judge that refused it, Unscored): no score of the agent's, left out of every mean (hermit.task.verify.
+    # unscored_cause reads it)
+    unscored = (extra.get("unscored") or ("unscored" if refused else None)) if status != "ok" else None
     return {"id": given.get("id", task.id), "input": given, "status": status, "error": error, "output": out.output,
             "judge": judged, "cost_usd": out.cost_usd, "wall_s": round(out.wall_s or (time.time() - started), 2),
             "api_speed": out.api_speed, "tokens": out.tokens, "log": str(out.log) if out.log else None,
-            "messages": out.messages, "pipeline_extra": out.extra}
+            "messages": out.messages, "pipeline_extra": out.extra,
+            **({"unscored": unscored} if unscored else {}),
+            **({"unavailable": extra["unavailable"]} if unscored and extra.get("unavailable") else {})}
 
 
 def run_tasks(tasks: list[Task | dict], adapter: Path | None, pipeline, judge, *, concurrency: int,

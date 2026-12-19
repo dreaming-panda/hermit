@@ -44,6 +44,9 @@ FAKE_DRIVER = textwrap.dedent('''
             (root / "app").mkdir(parents=True, exist_ok=True)
             if os.environ.get("FAKE_START") == "fail":
                 reply = {"id": rid, "ok": False, "error": "RuntimeError: the image did not pull"}
+            elif os.environ.get("FAKE_START") == "build":
+                reply = {"id": rid, "ok": False, "error": "ImageBuildError: the image's build step failed",
+                         "type": "ImageBuildError"}
             else:
                 reply.update(workdir="/app", agent_timeout_sec=900.0, trial_dir=str(root.parent / "trial"))
                 if os.environ.get("FAKE_ELAPSED"):       # the phase began this long before the reply
@@ -3143,3 +3146,115 @@ def test_a_modal_sandbox_that_failed_is_infra_and_runs_again_not_the_agents_zero
     left = classify({"exception_info": {"exception_type": "ExecTimeoutError", "exception_message": "exec timed out"},
                      "verifier_result": None})
     assert left["failure_cause"] == "unclassified"
+
+
+# --- the unavailable-task memo: an environment that fails deterministically is not run again -------------------------
+
+class Lasting(Environments):
+    """The test's environments whose start fails as `kind` says (an exception type of Harbor's, its message) every time,
+    or whose verifier's verdicts are given; with the run's memo of unavailable tasks."""
+
+    def __init__(self, tmp: Path, *, kind=None, message="the image's build step failed", after=1, memo_path=None,
+                 **kw):
+        super().__init__(tmp, **kw)
+        from hermit.environment.harbor import UnavailableMemo
+        self.kind, self.message = kind, message
+        self.memo = UnavailableMemo(after, memo_path)
+
+    def session(self, task_dir, name=None, installs=None):
+        if self.kind is None:
+            return super().session(task_dir, name, installs)
+        import contextlib
+        outer = self
+
+        @contextlib.contextmanager
+        def cm():
+            outer.starts += 1
+            raise EnvironmentUnavailable(f"the task's environment did not start: {outer.kind}: {outer.message}",
+                                         "sandbox_failed", outer.kind)
+            yield  # noqa: unreachable
+        return cm()
+
+
+def test_an_image_that_does_not_build_marks_the_task_unavailable_and_later_rollouts_skip_it(tmp_path, monkeypatch):
+    """A deterministic environment failure (its image did not build) is not run again (no infra_retries); the task is
+    unavailable for the rest of the run: a later rollout of it starts nothing, runs no agent, and is unscored as
+    `unavailable`; the memo is kept in the run's file, so a resumed run (a new memo over it) skips it too."""
+    from hermit.environment.harbor import UnavailableMemo
+    from hermit.task.verify import unscored_cause
+    path = tmp_path / "run" / "unavailable.json"
+    environments, pauses = Lasting(tmp_path, kind="ImageBuildError", memo_path=path), []
+    record, calls = _infra_run(tmp_path, environments, pauses, monkeypatch)
+    assert environments.starts == 1 and pauses == [] and calls == []
+    assert record["status"] == "judge_error" and record["unscored"] == "sandbox_failed"
+    assert "did not build" in record["unavailable"] and unscored_cause(record) == "sandbox_failed"
+    kept = json.loads(path.read_text())
+    assert kept["demo#1"]["unavailable"] is True and kept["demo#1"]["failures"] == 1
+    again, calls = _infra_run(tmp_path, environments, pauses, monkeypatch)
+    assert environments.starts == 1 and calls == [] and again["unscored"] == "unavailable"
+    assert again["cost_usd"] == 0.0 and "unavailable in this run" in again["judge"]["feedback"]
+    assert UnavailableMemo(1, path).unavailable("demo#1")["reason"] == kept["demo#1"]["reason"]   # resumed
+    assert UnavailableMemo(1, path).marked() == ["demo#1"] and UnavailableMemo(0, path).unavailable("demo#1") is None
+
+
+def test_unavailable_after_counts_deterministic_failures_and_zero_retries_them_as_any_infra(tmp_path, monkeypatch):
+    """unavailable_after 2: the first deterministic failure is not run again but the task stays available; the second
+    marks it. 0: the memo is off, and such a failure runs again (infra_retries) as any infra."""
+    environments, pauses = Lasting(tmp_path, kind="RuntimeError", after=2,
+                                   message="Agent setup failed: /bin/sh: 1: node: Exec format error"), []
+    record, _ = _infra_run(tmp_path, environments, pauses, monkeypatch)
+    assert environments.starts == 1 and "unavailable" not in record and record["unscored"] == "sandbox_failed"
+    record, _ = _infra_run(tmp_path, environments, pauses, monkeypatch)
+    assert environments.starts == 2 and "Exec format error" in record["unavailable"]
+    _infra_run(tmp_path, environments, pauses, monkeypatch)
+    assert environments.starts == 2 and pauses == []
+    off = Lasting(tmp_path, kind="ImageBuildError", after=0)
+    record, _ = _infra_run(tmp_path, off, pauses, monkeypatch)
+    assert off.starts == 3 and pauses == [7.0, 7.0] and "unavailable" not in record and not off.memo.marked()
+    plain = Lasting(tmp_path, kind="RuntimeError", message="the image did not pull")   # not deterministic: retried
+    _infra_run(tmp_path, plain, [], monkeypatch)
+    assert plain.starts == 3 and not plain.memo.marked()
+
+
+def test_a_verifier_that_says_its_environment_failed_marks_the_task_unavailable(harbor, tmp_path, monkeypatch):
+    """reward.json with `environment_failed` beside no reward (a grader that found the unpatched tree failing too) is
+    infra and deterministic; `grader_failed` alone is infra that runs again; an infra verdict that names an exec format
+    error is deterministic; an agent's 0 never is."""
+    environments, _, _ = harbor
+    logs = tmp_path / "verifier"
+    logs.mkdir()
+    read = lambda **verified: environments.verdict({"verifier_dir": str(logs), "exception": None, **verified})
+    lasting = read(rewards={"grader_failed": 1.0, "environment_failed": 1.0})
+    assert lasting["status"] == "infra" and "environment_failed" in lasting["deterministic"]
+    assert "deterministic" not in read(rewards={"grader_failed": 1.0}) and read(rewards={"grader_failed": 1.0})[
+        "status"] == "infra"
+    driver = read(rewards=None, exception={"type": "HarborDriverError", "message": "exec: Exec format error"})
+    assert driver["status"] == "infra" and "Exec format error" in driver["deterministic"]
+    assert "deterministic" not in read(rewards={"reward": 0.0, "environment_failed": 1.0})     # scored: the agent's
+    infra = {"reward": None, "rewards": {"grader_failed": 1.0, "environment_failed": 1.0}, "status": "infra",
+             "failure_cause": "verifier_failed", "passed": None, "deterministic": lasting["deterministic"],
+             "exception_message": "no verifier reward 'reward' in the result", "feedback": ""}
+    lasts = Lasting(tmp_path, verdicts=[infra])
+    record, calls = _infra_run(tmp_path, lasts, [], monkeypatch)
+    assert calls == ["demo#1"] and lasts.memo.marked() == ["demo#1"] and record["unscored"] == "verifier_failed"
+
+
+def test_an_image_build_error_reaches_the_rollout_as_its_kind(harbor, monkeypatch):
+    environments, _, _ = harbor
+    monkeypatch.setenv("FAKE_START", "build")
+    with pytest.raises(EnvironmentUnavailable) as raised:
+        with environments.session(environments.tasks_dir / "demo", "demo"):
+            pass
+    assert raised.value.kind == "ImageBuildError" and raised.value.cause == "sandbox_failed"
+
+
+def test_unavailable_after_is_a_setting_checked_like_the_retries(tmp_path):
+    (tmp_path / "tasks").mkdir()
+    base = {"tasks_dir": "tasks", "harbor": sys.executable}
+    assert HarborEnvironments(base, base=tmp_path).unavailable_after == 1
+    environments = HarborEnvironments({**base, "unavailable_after": 0}, base=tmp_path)
+    assert environments.unavailable_after == 0 and not environments.memo.enabled
+    memo = environments.keep_memo(tmp_path / "run" / "unavailable.json")
+    assert environments.memo is memo and not memo.failed("t", "why")
+    with pytest.raises(ValueError, match="unavailable_after"):
+        HarborEnvironments({**base, "unavailable_after": -1}, base=tmp_path)

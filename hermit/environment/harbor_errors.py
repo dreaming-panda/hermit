@@ -24,7 +24,10 @@ the agent's here too.
 An infra rollout is not the agent's result: the run (hermit.trainer.rollout) runs the task again in a fresh
 environment (environment.harbor.infra_retries; not a cause that runs no better again, NO_RETRY), marks one that stays
 so `unscored`, and the environment judge refuses to score it (hermit.task.verify.Unscored): the run records a failed
-run (judge_error), which a learner sees as one and `hermit eval` counts among its errors.
+run (judge_error, `unscored`), which a learner sees as one and `hermit eval` counts among its errors and unscored runs,
+never in its mean. An infra rollout whose environment fails every run alike (`deterministic`: its image did not build,
+an exec format error, a verifier's `environment_failed`) is not run again, and the run marks the task unavailable
+(UNAVAILABLE_AFTER).
 """
 from __future__ import annotations
 
@@ -74,7 +77,9 @@ INFRA_CAUSES = {"sandbox_failed", "model_provider_failed", "verifier_failed", "h
                 # this machine's own failure past the guarded steps (runner.HarborAgent.run): a file, a process
                 "host_failed",
                 # a task Harbor runs for none of Hermit's agents (runner.unsupported): never started
-                "unsupported_task"}
+                "unsupported_task",
+                # a task the run marked unavailable (UNAVAILABLE_AFTER): its environment failed deterministically before
+                "unavailable"}
 # What Harbor grades as the agent's result although its cause is one of INFRA_CAUSES (its policy's retry=False,
 # grade=True; its job mean counts a trial without a reward as 0): its verifier group, a verifier that ran out of its
 # time (runner.verifier_timeout_verdict) or left no reward it could read (no file, an empty one, one that does not
@@ -89,8 +94,9 @@ HALTING = {"ApiUsageLimitError", "AgentAuthenticationError"}       # nothing aft
 # a request the provider refused for the run's configuration (its key, permission, model or bill: no input to the
 # session changes it)
 NO_RETRY = ("disk", "model_rejected", "host_failed",   # and this machine's own failure, which the runner never ran
-            "unsupported_task")                        # again, nor a task Harbor runs for none of Hermit's agents
+            "unsupported_task",                        # again, nor a task Harbor runs for none of Hermit's agents
                                                       # again (an OSError starting the environment's driver)
+            "unavailable")                             # nor one the run marked unavailable (never started)
 INFRA_RETRIES = 2                                                # environment.harbor.infra_retries' default
 INFRA_WAIT_S = 300.0                                             # infra_wait_s'
 BUSY_RETRIES = 3                                                 # busy_retries' default: the provider's allowance
@@ -117,6 +123,32 @@ TOOL_DOWNLOAD_FAILED = re.compile(r"^failed to download https?://\S+", re.MULTIL
 SERVICE_ERROR = re.compile(r"returned error: 5\d\d\b|\b5\d\d\s+(?:Bad Gateway|Service Unavailable|Gateway Time-?out|"
                            r"Internal Server Error)", re.IGNORECASE)
 TOOL_MISSING = re.compile(r"\buvx?: command not found|/\.local/bin/env: No such file or directory")
+
+
+# A task whose environment cannot work, whichever agent runs in it: every run of it ends infra the same way, so running
+# it again (infra_retries, or a later step's rollout of it) spends a whole agent run for nothing. The run marks such a
+# task unavailable (environment.harbor.unavailable_after, default UNAVAILABLE_AFTER: after this many such failures; 0
+# never) and skips it from then on (hermit.environment.harbor.UnavailableMemo). Deterministic causes, never the agent's:
+# its image did not build (Harbor's SandboxBuildFailedError, Modal's ImageBuildError); a program of the environment
+# that cannot execute on its host ("Exec format error": an i386 build under Modal's gVisor), said by an infra
+# failure's message; and a verifier that says its environment failed (reward.json `environment_failed` beside no
+# reward: a grader that found the unpatched tree failing the same way).
+UNAVAILABLE_AFTER = 1
+BUILD_FAILED = {"SandboxBuildFailedError", "ImageBuildError"}
+EXEC_FORMAT = re.compile(r"Exec format error", re.IGNORECASE)
+ENVIRONMENT_FAILED = "environment_failed"           # a verifier's reward.json key: its environment's failure
+
+
+def deterministic(kind: str | None, message: str = "", rewards: dict | None = None) -> str | None:
+    """Why an infra rollout's environment fails every run of the task alike (the comment above), or None: an exception
+    type of a build that failed, an exec format error in what it said, a verifier's `environment_failed`."""
+    if kind in BUILD_FAILED:
+        return f"its image did not build ({kind})"
+    if isinstance(rewards, dict) and rewards.get(ENVIRONMENT_FAILED):
+        return "its verifier found the environment failing without the agent's work too (environment_failed)"
+    if EXEC_FORMAT.search(message or ""):
+        return "a program of its environment cannot execute on the host (Exec format error)"
+    return None
 
 
 def verifier_unreached(stdout: str, report_exists: bool = False) -> bool:

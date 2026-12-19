@@ -48,6 +48,11 @@ Settings (a run config's `environment.harbor`, merged over the benchmark file it
   busy_retries, busy_wait_s   a session the provider could not serve runs again in a fresh environment this many times
                     over the task's runs (default 3, not counted in infra_retries), the n-th after n x this (120 s), as
                     the runner's busy_retries
+  unavailable_after a task whose environment failed deterministically this many times (default 1; its image did not
+                    build, a program there cannot execute, its verifier said `environment_failed`: harbor_errors.
+                    deterministic) is unavailable for the rest of the run: not run again (no infra_retries), skipped
+                    by later rollouts and evals (unscored, `unavailable`), kept in the run's unavailable.json
+                    (UnavailableMemo) so a resumed run skips it too; 0: never (such a failure is retried as any infra)
 
 An environment runs the task's commands where Harbor runs them (isolation `remote`): `exec` runs a command in the
 task's main container as the task's agent user, from its working directory (the workspace), a variable passed by name
@@ -106,9 +111,10 @@ SETTINGS = (*MULTIPLIERS, "benchmark", "tasks_dir", "environment", "verifier", "
             "setup_timeout_sec", "allowed_hosts", "docker_cleanup", "rmi_threshold_gb", "disk_gate_gb",
             "disk_gate_wait_s", "tmp_gate_gb", "image_sizes", "jobs_dir", "harbor", "start_timeout_s",
             "verify_timeout_s", "verifier_timeout", "pass_reward", "reward_key", "infra_retries", "infra_wait_s",
-            "busy_retries", "busy_wait_s", "verifier_redact",
+            "busy_retries", "busy_wait_s", "verifier_redact", "unavailable_after",
             "dataset")
 VERIFIER_TIMEOUTS = ("agent", "infra")
+UNAVAILABLE_FILE = "unavailable.json"   # in a run's directory: the tasks the run marked unavailable
 FEEDBACK_CHARS = 4000
 
 
@@ -117,9 +123,10 @@ class EnvironmentUnavailable(RuntimeError):
     the driver died): not the agent's result. `cause` is its infra cause (hermit.environment.harbor_errors: disk,
     sandbox_failed, harbor_failed, harbor_timeout)."""
 
-    def __init__(self, message: str, cause: str = "harbor_failed"):
+    def __init__(self, message: str, cause: str = "harbor_failed", kind: str | None = None):
         super().__init__(message)
         self.cause = cause
+        self.kind = kind                    # the exception type the environment's start raised, when it said
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -201,6 +208,8 @@ class HarborEnvironments:
         self.infra_wait_s = self._count("infra_wait_s", errors.INFRA_WAIT_S, float)
         self.busy_retries = self._count("busy_retries", errors.BUSY_RETRIES, int)
         self.busy_wait_s = self._count("busy_wait_s", errors.BUSY_WAIT_S, float)
+        self.unavailable_after = self._count("unavailable_after", errors.UNAVAILABLE_AFTER, int)
+        self.memo = UnavailableMemo(self.unavailable_after)   # in memory until the run names its file (keep_memo)
         sizes = json.loads(self.path(s["image_sizes"]).read_text()) if s.get("image_sizes") else {}
         self.image_sizes = {k: v for k, v in sizes.items() if not str(k).startswith("_")}
         self.pulls = docker.Pulls()
@@ -215,6 +224,12 @@ class HarborEnvironments:
                                                 # context manager factory: hermit.isolate._plan_admission)
         self._lock = threading.Lock()
         atexit.register(self.stop_all)
+
+    def keep_memo(self, path: Path) -> "UnavailableMemo":
+        """The run's unavailable tasks kept in `path` (its run directory's unavailable.json), those already there read
+        (a resumed run's)."""
+        self.memo = UnavailableMemo(self.unavailable_after, path)
+        return self.memo
 
     def stop_all(self) -> None:
         """Every environment still up (this process is ending): stopped, its compose projects taken down."""
@@ -427,14 +442,78 @@ class HarborEnvironments:
             feedback = self.redact(text)[-FEEDBACK_CHARS:]
             break
         passed = None if self.pass_reward is None else (reward is not None and reward >= self.pass_reward)
+        # an infra verdict whose environment fails every run alike (harbor_errors.deterministic)
+        lasting = errors.deterministic((exception or {}).get("type"), f"{(exception or {}).get('message') or ''}\n"
+                                       f"{read['exception_message'] or ''}", rewards) \
+            if read["status"] == "infra" else None
         return {"reward": reward, "rewards": rewards, "status": read["status"], "failure_cause": read["failure_cause"],
-                "passed": passed,
+                "passed": passed, **({"deterministic": lasting} if lasting else {}),
                 "exception": {**exception, "message": self.redact(str(exception.get("message") or ""))}
                 if exception else None,
                 "exception_message": self.redact(str(read["exception_message"] or "")),
                 "feedback": feedback, "verifier_dir": verified.get("verifier_dir"),
                 "agent_dir": verified.get("agent_dir"),
                 "trial_dir": verified.get("trial_dir")}
+
+
+class UnavailableMemo:
+    """The run's tasks whose environment failed deterministically (harbor_errors.deterministic), counted by task id: one
+    that failed so `after` times is unavailable for the rest of the run (`after` 0: never). Kept in `path` (JSON:
+    {task id: {failures, reason, message, unavailable}}) when the run names one, read back by a resumed run, written
+    whole and in place by rename at each change; shared by the run's threads."""
+
+    def __init__(self, after: int = errors.UNAVAILABLE_AFTER, path: Path | None = None):
+        self.after, self.path = int(after), Path(path) if path is not None else None
+        self._lock = threading.Lock()
+        self.tasks: dict[str, dict] = {}
+        if self.path is not None and self.path.is_file():
+            try:
+                kept = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                kept = None
+            if isinstance(kept, dict):
+                self.tasks = {str(k): dict(v) for k, v in kept.items() if isinstance(v, dict)}
+
+    @property
+    def enabled(self) -> bool:
+        return self.after > 0
+
+    def unavailable(self, task_id) -> dict | None:
+        """The memo's entry for a task marked unavailable, else None."""
+        if not self.enabled:
+            return None
+        with self._lock:
+            entry = self.tasks.get(str(task_id))
+            return dict(entry) if entry and entry.get("unavailable") else None
+
+    def failed(self, task_id, reason: str, message: str = "") -> bool:
+        """A deterministic failure of the task's environment, counted; whether the task is now unavailable."""
+        if not self.enabled:
+            return False
+        with self._lock:
+            entry = self.tasks.setdefault(str(task_id), {"failures": 0})
+            entry["failures"] = int(entry.get("failures") or 0) + 1
+            entry.update(reason=reason, message=str(message or "")[-600:],
+                         unavailable=entry["failures"] >= self.after)
+            self._write()
+            return bool(entry["unavailable"])
+
+    def marked(self) -> list[str]:
+        """The ids of the tasks marked unavailable, sorted."""
+        with self._lock:
+            return sorted(k for k, v in self.tasks.items() if v.get("unavailable"))
+
+    def _write(self) -> None:
+        if self.path is None:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            part = self.path.with_name(f".{self.path.name}.{os.getpid()}.part")
+            part.write_text(json.dumps(self.tasks, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(part, self.path)
+        except OSError as exc:                           # the memo is a saving, never the run's failure
+            print(f"WARNING hermit: the unavailable tasks could not be kept in {self.path}: {exc}", file=sys.stderr,
+                  flush=True)
 
 
 class _Driver:
@@ -609,7 +688,7 @@ class HarborEnvironment(Environment):
                 raise EnvironmentUnavailable(f"Harbor refused the task for Hermit's agent: {exc}"[-3000:],
                                              "unsupported_task") from None
             raise EnvironmentUnavailable(f"the task's environment did not start: {exc}"[-3000:],
-                                         errors.start_cause(kind, str(exc))) from None
+                                         errors.start_cause(kind, str(exc)), kind) from None
         self.started = started
         self.workspace = PurePosixPath(started.get("workdir") or "/")
         self.instruction = started.get("instruction")           # Harbor's own, as its agents are given it
@@ -774,4 +853,4 @@ class HarborEnvironment(Environment):
         return self.verified
 
 
-__all__ = ["EnvironmentUnavailable", "HarborEnvironment", "HarborEnvironments", "settings_of"]
+__all__ = ["EnvironmentUnavailable", "HarborEnvironment", "HarborEnvironments", "UNAVAILABLE_FILE", "UnavailableMemo", "settings_of"]

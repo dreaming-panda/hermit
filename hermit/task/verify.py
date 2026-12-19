@@ -20,7 +20,8 @@ session's end (its timeout, a CLI that exited with an error: Harbor verifies all
 them), 0 when the verifier left none (`verifier_failed`) or ran out of its time on the agent's solution
 (`solution_timed_out`); a rollout that stayed infra after the run's runs again (its environment failed, its verifier
 ran no test, its session never started: `unscored`) is not the agent's result: no score (Unscored), so the run records
-a failed run (judge_error), as Hermit's Harbor runner's judge refused one. `passed` says whether the reward reached
+a failed run (judge_error), as Hermit's Harbor runner's judge refused one, marked `unscored` (unscored_cause): counted,
+and left out of every mean. `passed` says whether the reward reached
 the task set's pass reward.
 """
 from __future__ import annotations
@@ -55,6 +56,27 @@ TAIL = 1500                           # characters of the verifier's output in t
 
 class Unscored(RuntimeError):
     """A run that is not the agent's result (its environment failed): no score is the agent's."""
+
+
+def unscored_cause(record: dict) -> str | None:
+    """Why a run's record is not the agent's result (its environment's: infra after the run's runs again, or a task the
+    run marked unavailable), or None for a record that is: the record's own `unscored` (hermit.trainer.rollout), its
+    pipeline's (a learning material record) or the `outcome` a run_agent result or an eval row keeps (status infra).
+    Such a record's score (0) is no score: means, gates and acceptance leave it out."""
+    if not isinstance(record, dict):
+        return None
+    extra = record.get("pipeline_extra") if isinstance(record.get("pipeline_extra"), dict) else {}
+    outcome = record.get("outcome") if isinstance(record.get("outcome"), dict) else {}
+    cause = record.get("unscored") or (extra.get("unscored") if record.get("status") != "ok" else None)
+    if not cause and outcome.get("status") == "infra" and record.get("status") != "ok":
+        cause = outcome.get("unscored") or outcome.get("failure_cause") or "infra"
+    return str(cause) if cause else None
+
+
+def scored_mean(records) -> float | None:
+    """The mean score of the records that are the agent's result (unscored_cause None); None when none is."""
+    scores = [float((r.get("judge") or {}).get("score") or 0.0) for r in records if unscored_cause(r) is None]
+    return sum(scores) / len(scores) if scores else None
 
 
 def judge_verifier(judge: Callable) -> Verifier:

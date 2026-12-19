@@ -44,6 +44,7 @@ Results are written under `<output_dir>/<run_name>/eval/<selector>/`. Re-evaluat
 | `mean_score` | Arithmetic mean across all task attempts |
 | `solved_once` | Fraction of tasks with at least one attempt scoring **at least 1.0** |
 | `errors` | Pipeline or judge failures, recorded with score zero (on a Harbor task set, a trial that was not the agent's result among them, below) |
+| `scored`, `unscored`, `unavailable`, `unavailable_tasks`, `mean_all` | runs scored (those `mean_score` is over); runs that were not the agent's result (unscored, below), left out of `mean_score`; tasks unavailable in this run and their ids; the mean with unscored runs as 0 |
 | `cost_usd` | Reported evaluation cost, or null if some task costs are unknown |
 | `unknown_cost_tasks` | Calls/tasks with unknown cost in the evaluator's accounting |
 | `commit` | Resolved Git commit for tree selectors; null for a directory or no adapter |
@@ -56,7 +57,13 @@ start, failed under the verifier or its verifier ran no test, the session never 
 environment (`environment.harbor.infra_retries`, default 2, each after `infra_wait_s`, default 300 s), unless its cause
 runs no better again: a disk gate that waited its time out, a provider's refusal of the run's configuration
 (`model_rejected`). One that ends `infra` all the same gets no score: the judge refuses it, so its record has status
-`judge_error`, its cost and log kept, and it counts in `errors` and as 0 in `mean_score`. A benchmark's own figure leaves such runs out: `python -m hermit.harbor.report
+`judge_error` and `unscored`, its cost and log kept; it counts in `errors` and `unscored` and is left out of
+`mean_score` and `solved_once` (`scored` counts the runs those are over; `mean_all` is the mean with it as 0; with no
+run scored, both are null). A task whose environment fails deterministically (its image did not build, an exec format
+error, a verifier's `environment_failed`) is not run again and, after `environment.harbor.unavailable_after` such
+failures (default 1), is unavailable for the rest of the run: its later runs start nothing and are unscored,
+`unavailable` counts those tasks and `unavailable_tasks` names them (kept in `<run dir>/unavailable.json`, which a
+resumed run and later evals read; delete it to try them again). A benchmark's own figure leaves such runs out: `python -m hermit.harbor.report
 <output_dir>/<run_name>/eval/<selector>` reads the eval's `results.jsonl` and gives, over all repeats and for each,
 the trials scored, infra and otherwise failed, pass@1 over the scored ones (the judge's `passed`), their mean score
 and `mean_score` ([Benchmarks](../framework/task.md#benchmarks)). A lost sign-in, or an API account's usage limit,

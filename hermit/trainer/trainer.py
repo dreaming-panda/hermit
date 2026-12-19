@@ -48,11 +48,13 @@ from hermit.sandbox import (AllowlistProxy, Bind, Sandbox, drop_unsafe, hidden_p
                             set_hidden)
 from hermit.spec import check_spec, repair
 from hermit.task import Benchmark
+from hermit.task.verify import scored_mean, unscored_cause
 from hermit.tools import FunctionTool, ToolServer, assemble, evolver_agent
 from hermit.trainer import card
 from hermit.trainer.budget import Budget, BudgetExceeded
 from hermit.trainer.material import Material
 from hermit.trainer.rollout import run_tasks
+from hermit.environment.harbor import UNAVAILABLE_FILE
 from hermit.tree import INVALID_MARK, ROOT_TAG, Tree
 
 
@@ -328,6 +330,9 @@ class Trainer:
         self.pipeline, self._close_pipeline = agent_pipeline(self.config, "rollout", records=records)
         self.judge = judge_for(self.config, self.pipeline)
         self.environments = task_environments(self.config, log=self.log)      # a task set's own environments
+        if self.environments is not None and hasattr(self.environments, "keep_memo"):
+            # the tasks whose environment failed deterministically, kept with the run: a resumed run skips them too
+            self.environments.keep_memo(self.run_dir / UNAVAILABLE_FILE)
         self.tool_runner = ToolRunner(self.config, records=records, work_root=self.run_dir / "tool_calls")
         (self.run_dir / "agent_logs").mkdir(exist_ok=True)       # run_agent's log copies, shown read-only
         binds = [Bind(self.ws.adapter, "/w/adapter", True), Bind(self.ws.learning_material, "/w/material"),
@@ -581,7 +586,9 @@ class Trainer:
                         if k in (r.get("pipeline_extra") or {})}
                      # a task in its own environment: the rollout's outcome, as the Harbor runner's output carried it
                      | ({"outcome": {k: (r.get("pipeline_extra") or {}).get(k) for k in ("status", "failure_cause")}}
-                        if "verified" in (r.get("pipeline_extra") or {}) else {}) for r in results]
+                        if "verified" in (r.get("pipeline_extra") or {}) else {})
+                     # not the agent's result (its environment's; a task the run marked unavailable): its 0 no score
+                     | {k: r[k] for k in ("unscored", "unavailable") if r.get(k)} for r in results]
             return {"results": redact_value(shown)}
         return FunctionTool("run_agent", "Run an adapter (default: your working copy) on training or validation "
                             "tasks through the task's pipeline and judge; returns outputs and scores, and for "
@@ -775,8 +782,10 @@ class Trainer:
         (step_dir / "step_result.json").write_text(json.dumps(asdict(result), indent=1, default=str))
         record = {"step": n, "epoch": progress.epoch, "tasks": chunk, **({"bootstrap": True} if what == "bootstrap" else {}),
                   **(selection or {}), "epoch_end": progress.is_epoch_end, **self._request(progress, result),
-                  "rollout": {"mean_score": _mean([r["judge"]["score"] for r in results]),
-                              "scores": {r["id"]: r["judge"]["score"] for r in results},
+                  "rollout": {"mean_score": scored_mean(results),     # the agent's results only (unscored_cause)
+                              "scores": {r["id"]: r["judge"]["score"] for r in results if unscored_cause(r) is None},
+                              "unscored": sorted(str(r["id"]) for r in results if unscored_cause(r) is not None),
+                              "unavailable": sorted(str(r["id"]) for r in results if r.get("unavailable")),
                               "cost_usd": _sum([r["cost_usd"] for r in results]),
                               "unknown_cost_tasks": sum(1 for r in results if r["cost_usd"] is None),
                               "wall_s": round(rollout_s, 1),
@@ -791,7 +800,11 @@ class Trainer:
         record = redact_value(record)        # the rollouts' own fields (api_speed, ...) came from agents holding keys
         with open(self.run_dir / "steps.jsonl", "a") as f:
             f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-        self.log(f"step {n}: mean score {record['rollout']['mean_score']}, evolver {result.status}: {result.summary}"
+        left = record["rollout"]["unscored"]
+        self.log(f"step {n}: mean score {record['rollout']['mean_score']}"
+                 + (f" ({len(results) - len(left)} scored; {len(left)} unscored, "
+                    f"{len(record['rollout']['unavailable'])} of them unavailable)" if left else "")
+                 + f", evolver {result.status}: {result.summary}"
                  f"; adapter {'changed' if record['changed'] else 'unchanged'}"
                  + (f"; repaired {len(repaired)} file(s)" if repaired else ""))
         return record
@@ -928,7 +941,9 @@ class Trainer:
                    "steps": sum(1 for s in steps if not s.get("bootstrap")),
                    "bootstrap": any(s.get("bootstrap") for s in steps), "spending": self.budget.snapshot(),
                    "checkpoints": self._tags(prefix=f"{self.run_name}/ckpt-"), "finalize": note,
-                   "warnings": self.warnings}
+                   "warnings": self.warnings,
+                   **({"unavailable_tasks": memo.marked()} if (memo := getattr(self.environments, "memo", None))
+                      is not None and memo.marked() else {})}
         (self.run_dir / "summary.json").write_text(json.dumps(summary, indent=1))
         self._close_sandboxes()
         return summary

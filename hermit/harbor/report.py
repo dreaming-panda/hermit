@@ -2,21 +2,26 @@
 
     python -m hermit.harbor.report <eval dir or results.jsonl>... [--json]
 
-`hermit eval` scores a trial that is not the agent's result (infra, once the run's runs again are spent:
-environment.harbor.infra_retries) as a failed run: its judge (hermit.task.verify.environment) gives it no score, so it
-counts among the summary's `errors` and as 0 in its `mean_score`. A benchmark's own figure leaves such trials out. This
-reads the eval's results.jsonl (`<run dir>/eval/<adapter>/`) and gives, over all its repeats and for each repeat:
+`hermit eval` records a trial that is not the agent's result (infra, once the run's runs again are spent:
+environment.harbor.infra_retries; or a task the run marked unavailable: environment.harbor.unavailable_after) as a
+failed run: its judge (hermit.task.verify.environment) gives it no score, so it counts among the summary's `errors` and
+`unscored`, and its `mean_score` leaves it out (an eval before this rule counted it 0 there). A benchmark's own figure
+leaves such trials out too. This reads the eval's results.jsonl (`<run dir>/eval/<adapter>/`) and gives, over all its
+repeats and for each repeat:
 
     trials        the rows of the eval
     scored        the trials the judge scored (status ok): the agent's results
     infra         the trials that are not the agent's result after the run's runs again (the row's output.status or
                   its outcome.status infra, or the judge's Unscored)
+    unavailable   of them, the trials of a task the run marked unavailable (its environment failed deterministically)
     failed        the other failed runs (the pipeline or the judge failed for another reason)
     pass_at_1     of the scored trials, the share that passed (the judge's `passed`, which hermit eval keeps in the
                   row's judge.extra: the reward reached the run's pass_reward); null when the judge says no trial
                   passes or fails (pass_reward: null, a score scale)
     mean_scored   the scored trials' mean score
-    mean_all      every trial's mean score, the failed and the infra ones counted 0 (hermit eval's mean_score)
+    mean_score    the mean score of the scored and the failed trials (a failed one 0), the infra ones left out
+                  (hermit eval's mean_score)
+    mean_all      every trial's mean score, the failed and the infra ones counted 0 (hermit eval's mean_all)
 
 An eval that did not finish (a lost sign-in stopped it: LoginFailed, or anything else) wrote no row of the repeat it
 stopped in (hermit.trainer.rollout.run_tasks hands back a repeat's records once all of them are done), so its
@@ -90,8 +95,13 @@ def unfinished(path: Path, rows: list[dict]) -> str | None:
         return (f"its {SUMMARY} counts {tasks * repeats} trials and its {RESULTS} holds {len(rows)}: the eval did not "
                 "finish")
     scores = [float((row.get("judge") or {}).get("score") or 0.0) for row in rows]
+    agents = [float((row.get("judge") or {}).get("score") or 0.0) for row in rows if kind(row) != "infra"]
+    # the summary's mean: of the trials that are the agent's result (null when none is), or, an eval's before that
+    # rule, of every trial
+    means = [sum(scores) / len(scores) if scores else 0.0] + ([sum(agents) / len(agents)] if agents else [])
     if (errors is not None and errors != sum(1 for row in rows if row.get("status") != "ok")) or \
-            (mean is not None and abs(mean - (sum(scores) / len(scores) if scores else 0.0)) > 1e-9):
+            (mean is not None and not any(abs(mean - m) <= 1e-9 for m in means)) or \
+            (mean is None and "mean_score" in written and agents):
         return (f"its {SUMMARY} is not of its rows (another count of failed runs, or another mean score): the eval "
                 "before's, and this one did not finish")
     return None
@@ -143,11 +153,14 @@ def summary(rows: list[dict]) -> dict:
     kinds = [kind(r) for r in rows]
     scored = [r for r, k in zip(rows, kinds) if k == "scored"]
     scores = [float((r.get("judge") or {}).get("score") or 0.0) for r in scored]
+    agents = [float((r.get("judge") or {}).get("score") or 0.0) for r, k in zip(rows, kinds) if k != "infra"]
     passes = [passed(r) for r in scored]
     judged = [p for p in passes if p is not None]
     return {"trials": len(rows), "scored": len(scored), "infra": kinds.count("infra"), "failed": kinds.count("failed"),
+            "unavailable": sum(1 for r, k in zip(rows, kinds) if k == "infra" and r.get("unavailable")),
             "pass_at_1": sum(1 for p in judged if p) / len(judged) if judged else None,
             "mean_scored": sum(scores) / len(scores) if scores else None,
+            "mean_score": sum(agents) / len(agents) if agents else None,
             "mean_all": sum(scores) / len(rows) if rows else None}
 
 
@@ -175,7 +188,9 @@ def _figure(value, percent: bool = False) -> str:
 
 
 def line(figures: dict) -> str:
-    return (f"{figures['trials']} trials: {figures['scored']} scored, {figures['infra']} infra, {figures['failed']} "
+    return (f"{figures['trials']} trials: {figures['scored']} scored, {figures['infra']} infra"
+            + (f" ({figures['unavailable']} unavailable)" if figures.get("unavailable") else "")
+            + f", {figures['failed']} "
             f"failed; pass@1 {_figure(figures['pass_at_1'], True)} of the scored, mean score "
             f"{_figure(figures['mean_scored'])} of the scored, {_figure(figures['mean_all'])} with the infra and "
             "failed trials as 0")

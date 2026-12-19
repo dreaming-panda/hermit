@@ -374,9 +374,18 @@ again, the whole task
 in a fresh environment, up to `infra_retries` times (default 2), each after `infra_wait_s` (300 s), unless its cause
 runs no better again (a disk gate that waited its time out, `disk`; `model_rejected`); every run's usage is the
 rollout's (`extra.attempts`). One that stays infra is marked `unscored` and the judge refuses to score it: the run
-records a failed run (status `judge_error`, score 0, its usage and log kept), which a learner sees as one and `hermit
-eval` counts among its `errors` and as 0 in its `mean_score`; `python -m hermit.harbor.report <eval dir>` gives pass@1
-over the runs that are the agent's result ([Evaluation](../guides/evaluation.md)). Each eval row keeps the rollout's
+records a failed run (status `judge_error`, score 0, its usage and log kept, `unscored` naming its cause), which is
+counted and never scored: `hermit eval` counts it among its `errors` and `unscored` and leaves it out of `mean_score`
+(`mean_all` counts it 0), a training step's mean and the learning material's leave it out (their `unscored` lists
+it), a learner's `run_agent` result says `unscored`, and GEPA and SkillOpt compare candidates over the tasks they have
+a score for; `python -m hermit.harbor.report <eval dir>` gives pass@1 over the runs that are the agent's result
+([Evaluation](../guides/evaluation.md)). A task whose environment fails the same way whatever the agent does (its image
+did not build, a program of it cannot execute on the host, "Exec format error", as an i386 build under Modal's gVisor,
+or a verifier that says so: `environment_failed` in its reward.json beside no reward, as a grader writes when the
+unpatched tree fails too) is not run again: after `unavailable_after` such failures (default 1) the task is
+`unavailable` for the rest of the run, skipped by later rollouts and evals (unscored, `unavailable`, no environment
+started and no agent run), listed in the run's `unavailable.json` (a resumed run and the run's evals read it; delete
+it to try those tasks again), the eval summary's `unavailable_tasks` and the training summary's. Each eval row keeps the rollout's
 `outcome` (`status`: ok, timeout, agent_error or infra; `failure_cause`, `timed_out`, `exit_code`, `unscored`,
 `verifier_reward_raw`), as the runner's output kept it; a setting is overridden on the command line by its path
 (`environment.harbor.infra_retries=0`). AlgoTune's judge (`examples/algotune/utils/judge.py`) reads the same verdict
@@ -468,6 +477,7 @@ from the trial's files after the trial.
 | `start_timeout_s`, `verify_timeout_s` | how long Hermit waits for the driver's start and its verifier |
 | `busy_retries`, `busy_wait_s` | how many times a session the provider could not serve runs the task again in a fresh environment, over all of its runs (default 3, not counted in `infra_retries`), the n-th after n x `busy_wait_s` (120 s) |
 | `infra_retries`, `infra_wait_s` | how many times a rollout that is not the agent's result runs again in a fresh environment (default 2), each after how long (300 s); never one whose cause runs no better again (`disk`, `model_rejected`) |
+| `unavailable_after` | after how many deterministic environment failures (its image did not build, an exec format error, a verifier's `environment_failed`) a task is unavailable for the rest of the run (default 1; such a failure is never run again); 0: never, such a failure runs again as any infra |
 | `verifier_timeout`, `pass_reward`, `reward_key` | a verifier that ran out of its time: `agent` (scored 0) or `infra`; the reward that passes (1.0; null: a scale); the reward's key (a verifier that left no reward under it is infra) |
 | `verifier_redact` | regexes removed from the verifier's output the feedback and an infra verdict quote (a test's expected answer the learner must not read) |
 

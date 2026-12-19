@@ -11,6 +11,7 @@ from hermit.config import Config
 from hermit.isolate import agent_pipeline, judge_for, task_environments
 from hermit.redact import redact_path, redact_value
 from hermit.task import Benchmark
+from hermit.task.verify import unscored_cause
 from hermit.trainer.budget import Budget
 from hermit.trainer.rollout import run_tasks
 from hermit.tree import ROOT_TAG, Tree
@@ -55,6 +56,10 @@ def evaluate(config: Config, adapter: str, *, log=print) -> dict:
     try:
         judge = judge_for(config, pipeline)
         environments = task_environments(config, log=log)
+        if environments is not None and hasattr(environments, "keep_memo"):
+            # the run's tasks whose environment failed deterministically (its training's too): skipped, kept
+            from hermit.environment.harbor import UNAVAILABLE_FILE
+            environments.keep_memo(run_dir / UNAVAILABLE_FILE)
         if environments is not None:     # the sign-in, before any result is replaced or a trial starts (the runner's)
             problems = sign_in_problems(d)
             if problems:
@@ -65,17 +70,27 @@ def evaluate(config: Config, adapter: str, *, log=print) -> dict:
     budget = Budget()
     t0 = time.time()
     per_task: dict[str, list[float]] = {t.id: [] for t in tests}
-    errors = 0                       # runs the pipeline or judge failed on (scored 0)
+    errors = 0                       # runs the pipeline or judge failed on (scored 0, unless unscored)
+    unscored = 0                     # ... of them not the agent's result (its environment's): no score, out of the mean
+    unavailable: set[str] = set()    # tasks the run marked unavailable (their environment failed deterministically)
+    every: list[float] = []          # every run's score, an unscored one as 0 (mean_all)
     try:
         with open(out / "results.jsonl", "w") as f:
             for r in range(1, repeats + 1):
                 log(f"eval {label}: repeat {r}/{repeats} on {len(tests)} test tasks")
                 for rec in run_tasks(tests, target, pipeline, judge, concurrency=int(d["agent"]["concurrency"]),
                                      budget=budget, part="rollout", environments=environments):
-                    per_task[str(rec["id"])].append(rec["judge"]["score"])      # Task.id: the row's id as text
+                    every.append(float(rec["judge"]["score"]))
+                    if unscored_cause(rec) is None:                            # the agent's result: scored
+                        per_task[str(rec["id"])].append(rec["judge"]["score"])  # Task.id: the row's id as text
+                    else:
+                        unscored += 1
+                        if rec.get("unavailable"):
+                            unavailable.add(str(rec["id"]))
                     errors += rec["status"] != "ok"
                     row = {"repeat": r, **{k: rec[k] for k in ("id", "status", "error", "output", "judge",
-                                                               "cost_usd", "wall_s", "api_speed", "tokens", "log")}}
+                                                               "cost_usd", "wall_s", "api_speed", "tokens", "log")},
+                           **{k: rec[k] for k in ("unscored", "unavailable") if rec.get(k)}}
                     extra = rec.get("pipeline_extra") or {}
                     if "verified" in extra:  # a task in its own environment: the rollout's outcome, as the runner's was
                         row["outcome"] = {k: extra.get(k) for k in ("status", "failure_cause", "timed_out",
@@ -88,9 +103,15 @@ def evaluate(config: Config, adapter: str, *, log=print) -> dict:
             redact_path(Path(place).resolve())       # what the agents wrote there: no model key kept
     scores = [s for v in per_task.values() for s in v]
     spent = budget.snapshot()
+    judged = [v for v in per_task.values() if v]        # the tasks with a run that is the agent's result
+    # mean_score and solved_once are of the agent's results: a run whose environment failed (unscored, unavailable)
+    # is counted, never scored; null when no run was scored at all
     summary = {"adapter": adapter, "commit": commit, "tasks": len(tests), "repeats": repeats,
-               "mean_score": sum(scores) / len(scores) if scores else 0.0,
-               "solved_once": sum(1 for v in per_task.values() if any(s >= 1.0 for s in v)) / len(tests),
+               "mean_score": sum(scores) / len(scores) if scores else None,
+               "solved_once": sum(1 for v in judged if any(s >= 1.0 for s in v)) / len(judged) if judged else None,
+               "scored": len(scores), "unscored": unscored, "unavailable": len(unavailable),
+               "unavailable_tasks": sorted(unavailable),
+               "mean_all": sum(every) / len(every) if every else None,
                "cost_usd": spent["usd"]["rollout"] if not spent["unknown_cost_calls"] else None,
                "unknown_cost_tasks": spent["unknown_cost_calls"], "errors": errors, "wall_s": round(time.time() - t0, 1)}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
@@ -110,10 +131,14 @@ def _update_card(tree: Tree, run_name: str, run_dir: Path, summary: dict) -> Non
     text = card.read_text()
     head, _, rest = text.partition("## Evaluation")
     tail = rest.partition("\nWhere it has not been tested")[2]
+    figure = lambda v: "-" if v is None else f"{v:.3f}"         # noqa: E731 — no run scored: no figure
     table = ("\n\n| Adapter | Tasks | Repeats | Mean score | Solved at least once | Cost (USD) |\n|---|---|---|---|---|---|\n"
-             f"| final | {summary['tasks']} | {summary['repeats']} | {summary['mean_score']:.3f} | "
-             f"{summary['solved_once']:.3f} | "
-             + ("unknown" if summary["cost_usd"] is None else f"{summary['cost_usd']:.4f}") + " |\n")
+             f"| final | {summary['tasks']} | {summary['repeats']} | {figure(summary['mean_score'])} | "
+             f"{figure(summary['solved_once'])} | "
+             + ("unknown" if summary["cost_usd"] is None else f"{summary['cost_usd']:.4f}") + " |\n"
+             + (f"\n{summary['unscored']} run(s) were not the agent's result (their environment failed; "
+                f"{summary['unavailable']} task(s) unavailable): counted, left out of the mean.\n"
+                if summary.get("unscored") else ""))
     card.write_text(head + "## Evaluation" + table + "\nWhere it has not been tested" + tail)
     if Tree.commit(checkout, f"card: eval results of {run_name}/final\n"):
         tree.tag(f"{run_name}/final", Tree.head(checkout), force=True)
