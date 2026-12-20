@@ -1,0 +1,11 @@
+{
+ "adapter": "../utils/benchmark/seed_adapter",
+ "commit": null,
+ "tasks": 172,
+ "repeats": 1,
+ "mean_score": 0.5872093023255814,
+ "solved_once": 0.5872093023255814,
+ "errors": 0,
+ "wall_s": 2876.8,
+ "note": "E9, SkillOpt's initial skill"
+}

@@ -1,0 +1,45 @@
+# Reproduction variant: Claude Haiku 5.5 (medium) acts, Claude Opus 5.5 (high) learns; otherwise identical to run_react.yaml.
+# As run.yaml, with an acting pipeline that takes a model instead of working in a workspace: the framework's `react` agent,
+# whose model is a local endpoint in front of Claude Code (`agent.model: {cli: claude, ...}`). Each of its requests is one
+# session that can only reply, in a bubblewrap sandbox of its own started outside the task sandbox, which sees only the
+# endpoint's local URL. A pipeline fits this route when it needs text back: `react` here has no tools to offer; a
+# request with tools is refused (docs/guides/claude-subscription.md).
+data:
+  tasks: utils/benchmark/tasks                # one task directory a review (Harbor's format)
+  view: utils/benchmark/sentiment_fields.py:sentiment_task   # each read as the row {id, prompt} it always was
+  train: utils/benchmark/splits/train.txt
+  val: utils/benchmark/splits/val.txt
+  test: utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: utils/benchmark/task-info
+judge:
+  path: utils/benchmark/judge.py
+template: ace@1.0
+agent:
+  base: react
+  concurrency: 2
+  model: {cli: claude, model: claude-haiku-5-5, login: claude, effort: medium, isolation: sandbox, timeout_s: 600, timeout: 700}
+  params:
+    prompt: Complete the user's request.
+llm:
+  cli: claude
+  model: claude-opus-5-5
+  login: claude
+  effort: high
+  isolation: sandbox
+  timeout_s: 600
+  timeout: 700
+evolver:
+  name: ace
+  params:
+    max_num_rounds: 1
+    val_every: 0
+trainer:
+  run_name: claude-subscription-react-opus
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 45
+  budget:
+    tokens: 1000000
+    hours: 1

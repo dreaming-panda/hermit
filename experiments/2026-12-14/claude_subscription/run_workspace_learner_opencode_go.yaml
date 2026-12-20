@@ -1,0 +1,45 @@
+# Reproduction variant of run_workspace_learner.yaml on an OpenCode Go subscription: OpenCode 2.2.6 acts in a
+# workspace and the `opencode` Evolver edits the adapter, both with DeepSeek V4.1 Flash through OpenCode Go (key in
+# OCGO_API_KEY). Only OpenCode sessions use the key: Go asks for coding-agent traffic with OpenCode's own user agent
+# and x-opencode-session, which OpenCode sends for this provider too. `hermit check`'s raw model probe sends neither,
+# so skip it with this config. Otherwise identical to run_workspace_learner.yaml.
+data:
+  tasks: utils/benchmark/tasks                # one task directory a review (Harbor's format)
+  view: utils/benchmark/sentiment_fields.py:sentiment_task   # each read as the row {id, prompt} it always was
+  train: utils/benchmark/splits/train.txt
+  val: utils/benchmark/splits/val.txt
+  test: utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: utils/benchmark/task-info
+judge:
+  path: utils/benchmark/judge.py
+template: prompt-only@1.0
+backends:
+  opencode-go:
+    base_url: https://opencode.ai/inference/go/openai/v1
+    api_key_env: OCGO_API_KEY            # not OPENCODE_*: hermit strips those from an OpenCode session
+    apis: [chat]
+    prices:                                   # Go's list price (models.dev); billed against the subscription's allowance
+      deepseek-v4.1-flash: {input: 0.15, cached_input: 0.003, output: 0.60}
+agent:
+  base: opencode
+  concurrency: 2
+  model: opencode-go/deepseek-v4.1-flash
+  opencode: {web_search: false}
+evolver:
+  name: opencode
+  base: opencode
+  model: opencode-go/deepseek-v4.1-flash
+  opencode: {web_search: false}
+  params:
+    tools: [check_spec]
+trainer:
+  run_name: opencode-go-workspace
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 30
+  budget:
+    usd: 1.0
+    tokens: 2000000
+    hours: 1

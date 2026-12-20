@@ -1,0 +1,4 @@
+{"id": "c-blosc2-32076", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 400.7, "tokens": 98915}
+{"id": "harfbuzz-11713", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 209.4, "tokens": 158027}
+{"id": "libdwarf-60506", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 103.7, "tokens": 341158}
+{"id": "libredwg-54625", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 1137.5, "tokens": 850627}

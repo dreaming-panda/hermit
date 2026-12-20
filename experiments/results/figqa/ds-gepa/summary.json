@@ -1,0 +1,11 @@
+{
+ "adapter": "final",
+ "commit": "9b7f58260869fd797e9ff528ee859c1116a9d6a5",
+ "tasks": 127,
+ "repeats": 1,
+ "mean_score": 0.6141732283464567,
+ "solved_once": 0.6141732283464567,
+ "errors": 0,
+ "wall_s": 606.9,
+ "note": "final = the empty seed skill"
+}

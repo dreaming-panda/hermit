@@ -1,0 +1,11 @@
+{
+ "adapter": "none",
+ "commit": null,
+ "tasks": 48,
+ "repeats": 1,
+ "mean_score": 0.7659541666666666,
+ "solved_once": 0.4791666666666667,
+ "errors": 0,
+ "wall_s": 812.8,
+ "note": "invalid: open network"
+}

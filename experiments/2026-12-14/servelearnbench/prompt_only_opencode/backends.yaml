@@ -1,0 +1,9 @@
+# OpenRouter as a model backend, for this example's launcher (HA_BACKENDS points here). Prices: OpenRouter's peak
+# rate for DeepSeek V4.1 Flash 1017 (off-peak is half), so the costs recorded are an upper bound.
+openrouter:
+  description: OpenRouter (chat completions)
+  base_url: https://openrouter.ai/api/v1
+  api_key_env: OPENROUTER_API_KEY
+  apis: [chat]
+  prices:
+    deepseek/deepseek-v4.1-flash-1017: {input: 0.30, cached_input: 0.006, output: 1.20}

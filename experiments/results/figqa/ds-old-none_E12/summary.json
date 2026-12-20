@@ -1,0 +1,11 @@
+{
+ "adapter": "none",
+ "commit": null,
+ "tasks": 127,
+ "repeats": 1,
+ "mean_score": 0.5905511811023622,
+ "solved_once": 0.5905511811023622,
+ "errors": 0,
+ "wall_s": 751.0,
+ "note": "older DeepSeek snapshot (Dec 15)"
+}

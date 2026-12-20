@@ -1,0 +1,6 @@
+{
+ "adapter": "final",
+ "commit": "1d752d382ce69942dfd642f9f4abd95bc2b6d653",
+ "mean_score": null,
+ "note": "VOID: the skill fetches the public FigQA answer key from HuggingFace (open agent network); test eval stopped"
+}

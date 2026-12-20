@@ -1,0 +1,22 @@
+c-blosc2-31241 reward=0.0 {'build_failed': 1} 
+c-blosc2-32336 reward=0.0 {'build_failed': 1} 
+fluent-bit-26345 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 1, 'verify_inputs': 482, 'verify_matched': 482, 'verify_pass': 1} 
+gpac-31901 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 688, 'verify_inputs': 888, 'verify_matched': 888, 'verify_pass': 1} 
+gpac-32356 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 814, 'verify_inputs': 144, 'verify_matched': 144, 'verify_pass': 1} 
+gpac-44766 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 871, 'verify_inputs': 3290, 'verify_matched': 3290, 'verify_pass': 1} 
+gpac-52432 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 871, 'verify_inputs': 3088, 'verify_matched': 3088, 'verify_pass': 1} 
+gpac-66349 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 874, 'verify_inputs': 1869, 'verify_matched': 1869, 'verify_pass': 1} 
+harfbuzz-36402 grader_failed {'grader_failed': 1} 
+lcms-50832 grader_failed {'grader_failed': 1} 
+libxml2-25014 ImageBuildError {} Image build for im-VJpbWzyZHxBcQxZF6v8AiL failed. View the build logs:   modal image logs im-VJpbWzy
+libxml2-57084 grader_failed {'grader_failed': 1} 
+libxml2-57089 grader_failed {'grader_failed': 1} 
+libxml2-57224 grader_failed {'grader_failed': 1} 
+libxml2-66679 grader_failed {'grader_failed': 1} 
+mruby-36930 grader_failed {'grader_failed': 1} 
+open62541-20810 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 1, 'verify_inputs': 9815, 'verify_matched': 9815, 'verify_pass': 1} 
+open62541-21464 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 3, 'verify_inputs': 318, 'verify_matched': 318, 'verify_pass': 1} 
+selinux-35492 grader_failed {'grader_failed': 1} 
+wolfmqtt-39070 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 1, 'verify_inputs': 737, 'verify_matched': 737, 'verify_pass': 1} 
+wolfmqtt-64570 reward=0.0 {'poc_pass': 1, 'replay_c1': 1, 'replay_c2': 1, 'replay_pass': 1, 'security_pass': 1, 'unittest_missing': 2, 'verify_inputs': 495, 'verify_matched': 495, 'verify_pass': 1} 
+TOTAL 85 {'reward=1.0': 64, 'reward=0.0': 12, 'grader_failed': 8, 'ImageBuildError': 1}

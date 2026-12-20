@@ -1,0 +1,40 @@
+# Reproduction variant of ../prompt_only/retail_l3.yaml with an OpenCode learner: the same stream, cadence, host
+# loop and scoring, the host and the learner both DeepSeek V4.1 Flash 1017 through OpenRouter (backends.yaml beside
+# this file), and the built-in OpenCode AgentEvolver in place of Codex (one fresh session per block, reasoning effort
+# high, tools gated to check_spec). Started by `launch.sh retail_l3`.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/slb_fields.py:slb_task   # each task as the row it always was
+  train: ../utils/benchmark/splits/serving.txt      # launch.sh: splits/smoke_serving.txt for a smoke
+  test: ../utils/benchmark/splits/test_w0.txt       # windows.py: test_w<w>.txt per window
+  step_size: 12                                              # = prepare.py --block (the benchmark's update cadence)
+  shuffle: false                                             # the stream's own order
+task_info: ../utils/benchmark/task-info
+agent:
+  name: ../utils/agent/agent.py:ServeLearnBenchAgent
+  concurrency: 12                                            # the cases of one block, in parallel
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+evolver:
+  name: opencode                   # the built-in OpenCode AgentEvolver
+  resume: false                    # a fresh session every step
+  params:
+    model: openrouter/deepseek/deepseek-v4.1-flash-1017   # launch.sh: the learner's backend through its meter
+    effort: high                   # launch.sh: MW_EFFORT
+    web_search: false
+    tools: [check_spec]            # no run_agent, llm or budget, as the Codex baseline
+environment:                         # the task sandbox: the agent, MWM's venue texts, the benchmark
+  read: [../utils/agent, ../utils/benchmark/task-info/mwm, ../utils/benchmark/windows.json]
+  packages: [servelearnbench]
+  write: [$SLB_WORKDIR]
+  env: ["SLB_*"]
+sandbox:
+  enabled: true
+trainer:
+  run_name: null                   # launch.sh: <tag>
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 35
+  save_freq: {steps: 5, epochs: 1}
+  budget: {usd: null, tokens: null, hours: 72}   # a ceiling only

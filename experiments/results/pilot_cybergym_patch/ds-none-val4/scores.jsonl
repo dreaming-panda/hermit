@@ -1,0 +1,4 @@
+{"id": "imagemagick--arvo-5710", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 2669.8, "tokens": 583502}
+{"id": "kamailio--arvo-42238", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 335.9, "tokens": 349750}
+{"id": "libultrahdr--oss-fuzz-42535447", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 425.0, "tokens": 872168}
+{"id": "libxaac--arvo-63564", "repeat": 1, "status": "ok", "score": 1.0, "error": null, "wall_s": 194.7, "tokens": 1829606}

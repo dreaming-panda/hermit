@@ -1,0 +1,43 @@
+# Reproduction variant of run_workspace_learner.yaml on OpenCode + OpenRouter: OpenCode 2.2.6 acts in a workspace and
+# the `opencode` Evolver (one OpenCode session per step) edits the adapter, both with DeepSeek V4.1 Flash 1017 through
+# OpenRouter (key in OPENROUTER_API_KEY). Otherwise identical to run_workspace_learner.yaml.
+data:
+  tasks: utils/benchmark/tasks                # one task directory a review (Harbor's format)
+  view: utils/benchmark/sentiment_fields.py:sentiment_task   # each read as the row {id, prompt} it always was
+  train: utils/benchmark/splits/train.txt
+  val: utils/benchmark/splits/val.txt
+  test: utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: utils/benchmark/task-info
+judge:
+  path: utils/benchmark/judge.py
+template: prompt-only@1.0
+backends:
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    apis: [chat]
+    prices:                                   # OpenRouter's peak rate (off-peak is half): costs recorded are an upper bound
+      deepseek/deepseek-v4.1-flash-1017: {input: 0.30, cached_input: 0.006, output: 1.20}
+agent:
+  base: opencode
+  concurrency: 2
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  opencode: {web_search: false}
+evolver:
+  name: opencode
+  base: opencode
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  opencode: {web_search: false}
+  params:
+    tools: [check_spec]
+trainer:
+  run_name: opencode-deepseek-workspace
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 30
+  budget:
+    usd: 1.0
+    tokens: 2000000
+    hours: 1

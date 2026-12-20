@@ -1,0 +1,11 @@
+{
+ "adapter": "final",
+ "commit": "54d48f6c22cdff3f1dbefd2ac587eb47c43b15f6",
+ "tasks": 48,
+ "repeats": 1,
+ "mean_score": 0.8441833333333334,
+ "solved_once": 0.6041666666666666,
+ "errors": 0,
+ "wall_s": 537.1,
+ "note": "invalid: the skill fetches upstream fixes"
+}

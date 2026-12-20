@@ -1,0 +1,11 @@
+{
+ "adapter": "seed_adapter",
+ "commit": null,
+ "tasks": 242,
+ "repeats": 1,
+ "mean_score": 0.6198347107438017,
+ "solved_once": 0.6198347107438017,
+ "errors": 0,
+ "wall_s": 8807.0,
+ "note": "SkillOpt's hand-written initial skill (S0)"
+}

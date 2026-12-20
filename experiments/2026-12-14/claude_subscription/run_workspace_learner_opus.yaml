@@ -1,0 +1,36 @@
+# Reproduction variant: Claude Haiku 5.5 (medium) acts, Claude Opus 5.5 (high) learns; otherwise identical to run_workspace_learner.yaml.
+# As run.yaml, with a learner that works in a workspace: the `claude` Evolver, one Claude Code session per step that reads
+# the learning material and edits the adapter. It is the Base Agent's own route (tools, files, session continuation), in
+# the evolver sandbox (/w), which lets the session reach its model and nothing else.
+data:
+  tasks: utils/benchmark/tasks                # one task directory a review (Harbor's format)
+  view: utils/benchmark/sentiment_fields.py:sentiment_task   # each read as the row {id, prompt} it always was
+  train: utils/benchmark/splits/train.txt
+  val: utils/benchmark/splits/val.txt
+  test: utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle: false
+task_info: utils/benchmark/task-info
+judge:
+  path: utils/benchmark/judge.py
+template: prompt-only@1.0
+agent:
+  base: claude
+  concurrency: 2
+  model: {name: claude-haiku-5-5, login: claude, effort: medium}
+  claude: {web_search: false, timeout_s: 600, retries: 2, retry_wait_s: 30}
+evolver:
+  name: claude
+  base: claude
+  model: {name: claude-opus-5-5, login: claude, effort: high}
+  claude: {web_search: false}
+  params:
+    tools: [check_spec]
+trainer:
+  run_name: claude-subscription-workspace-opus
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 30
+  budget:
+    tokens: 2000000
+    hours: 1

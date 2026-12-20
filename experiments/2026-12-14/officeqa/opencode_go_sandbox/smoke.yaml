@@ -1,0 +1,70 @@
+# Smoke: OpenCode acts and learns, both on an OpenCode Go subscription (DeepSeek V4.1 Flash). 4 training questions in
+# 1 epoch of 2 steps, 4 test questions, one pass.
+# The acting agent is OfficeQA's workspace agent (utils/task.py: task.md and the whole corpus under docs/, the last
+# <answer>...</answer>) on OpenCode 2.2.6 instead of Codex. OpenCode has no Docker image in this framework
+# (hermit/environment/docker.py: Codex and Claude Code only), so each session runs in the run's bubblewrap task
+# sandbox: its workspace, the corpus read-only, the answers out of sight, and no network but its model's host.
+# The learner is the built-in OpenCode AgentEvolver on the prompt-only template, starting from SkillOpt's initial
+# skill (the adapter every OfficeQA method starts from): after each step, one fresh OpenCode session reads the step's
+# trajectories and scores and rewrites ADAPTER.md, tools gated to check_spec.
+# The Go key is used only by OpenCode sessions, which send OpenCode's own user agent and x-opencode-session (Go's
+# terms); it is read from OCGO_API_KEY (hermit strips OPENCODE_* from an OpenCode session's environment). Skip
+# `hermit check`: its model probe is a raw request without that header.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/officeqa_fields.py:officeqa_task   # each task as the row SkillOpt's loader gives
+  train: ../utils/benchmark/splits/smoke_train.txt
+  val: ../utils/benchmark/splits/smoke_val.txt
+  test: ../utils/benchmark/splits/smoke_test.txt
+  step_size: 2
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+backends:
+  opencode-go:
+    base_url: https://opencode.ai/inference/go/openai/v1
+    api_key_env: OCGO_API_KEY                # not OPENCODE_*: hermit strips those from an OpenCode session
+    apis: [chat]
+    prices:                                  # Go's list price (models.dev); billed against the subscription's allowance
+      deepseek-v4.1-flash: {input: 0.15, cached_input: 0.003, output: 0.60}
+agent:
+  base: opencode                       # Layer 2: OpenCode as a Base Agent (hermit/agent/base/cli.py)
+  concurrency: 4
+  params:                              # Layer 3: the Acting Agent with OfficeQA's task functions
+    prompt: ../utils/prompt.md
+    prepare: ../utils/task.py:prepare  # task.md and the corpus under docs/
+    answer: ../utils/task.py:answer    # the last <answer>...</answer>
+    collect: ../utils/task.py:collect  # task.md into the log
+    workspaces: ~/.cache/hermit/officeqa-opencode-actor
+  model:                               # Layer 1
+    ref: opencode-go/deepseek-v4.1-flash
+    effort: medium
+  opencode:                            # Layer 2: how OpenCode runs
+    web_search: false
+    timeout_s: 3600
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+start_from: ../utils/benchmark/seed_adapter  # SkillOpt's initial OfficeQA skill
+evolver:
+  name: opencode                       # the built-in OpenCode AgentEvolver
+  resume: false                        # a fresh session every step
+  params:
+    model: opencode-go/deepseek-v4.1-flash
+    effort: medium
+    web_search: false
+    tools: [check_spec]
+environment:                         # the task sandbox: the agent's code, its data and the corpus (no answers)
+  read: [../utils/task.py, ../utils/prompt.md, ../utils/agent, ../utils/benchmark/data.json, ../utils/benchmark/documents]
+  packages: [skillopt]                 # task.md is built with SkillOpt's own OfficeQA code
+  network: no-network                  # the acting session reaches its model's host only
+sandbox:
+  enabled: true
+trainer:
+  run_name: opencode-go-smoke-2
+  output_dir: runs
+  tree_dir: runs/trees/opencode-go-smoke-2
+  epochs: 1
+  budget: {usd: null, hours: null}
+  call_timeout_min: 90
+eval:
+  repeats: 1

@@ -1,0 +1,35 @@
+benchmark	arm	mean_score	n	errors	note
+figqa	ds-old-none_E12	0.591	127	0	older DeepSeek snapshot (Dec 15)
+figqa	ds-old-skillopt_E12	0.795	127	0	older DeepSeek snapshot (Dec 15)
+figqa	ds-none	0.709	127	0	
+figqa	ds-skillopt	0.795	127	0	E12's skill re-evaluated on the 12-14 snapshot
+figqa	ds-gepa	0.614	127	0	final = the empty seed skill
+figqa	hy4-none	0.835	127	0	
+figqa	hy4-skillopt	0.858	127	0	
+livemath_clean	ds-none	0.587	242	0	
+livemath_clean	ds-skillopt-seed	0.620	242	0	SkillOpt's hand-written initial skill (S0)
+livemath_clean	ds-skillopt	0.417	242	69	173 scored before the Go limit; the other 69 are in ds-skillopt-rerun
+livemath_clean	ds-skillopt-rerun	0.551	69	0	the 69 items that hit the Go weekly limit
+livemath_clean	ds-gepa	0.674	242	0	
+livemath_clean	hy4-none	0.537	242	0	
+livemath_clean	hy4-skillopt	0.649	242	0	
+livemath_clean	hy4-gepa	0.640	242	0	
+livemath_paper	ds-none-pilot900	0.440	25	0	first 25 paper-split test items, 900 s
+wb_code_closed	ds-none	0.767	48	0	
+wb_code_closed	ds-skillopt	0.712	48	0	
+wb_code_closed	ds-gepa	0.748	48	0	
+wb_code_closed	hy4-none	0.752	48	0	
+wb_code_closed	hy4-skillopt	0.737	48	0	
+wb_code_closed	hy4-gepa	0.722	48	0	
+wb_code_open_INVALID	ds-old-none	0.766	48	0	invalid: open network
+wb_code_open_INVALID	ds-old-skillopt	0.844	48	0	invalid: the skill fetches upstream fixes
+wb_security	ds-old-none	0.797	31	0	E13
+wb_security	ds-old-skillopt	0.905	31	0	E13
+wb_security	ds-gepa	0.828	31	0	E21
+wb_security	hy4-none	0.757	31	0	E23
+officeqa	ds-old-none	0.616	172	0	E9
+officeqa	ds-old-seed	0.587	172	0	E9, SkillOpt's initial skill
+officeqa	ds-old-trained	0.715	172	0	E9, OpenCode workspace learner
+pilot_secrtl	ds-none-val10	0.508	10	0	pilot
+pilot_patchbench	ds-none-val4	1.000	4	0	pilot
+pilot_cybergym_patch	ds-none-val4	1.000	4	0	pilot

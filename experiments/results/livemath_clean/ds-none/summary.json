@@ -1,0 +1,11 @@
+{
+ "adapter": "none",
+ "commit": null,
+ "tasks": 242,
+ "repeats": 1,
+ "mean_score": 0.5867768595041323,
+ "solved_once": 0.5867768595041323,
+ "errors": 0,
+ "wall_s": 8765.4,
+ "note": ""
+}

@@ -1,0 +1,11 @@
+{
+ "adapter": "final",
+ "commit": "dcd53a4f8562c3d462e5d51a6119f8c6362d6da8",
+ "tasks": 242,
+ "repeats": 1,
+ "mean_score": 0.41735537190082644,
+ "solved_once": 0.41735537190082644,
+ "errors": 69,
+ "wall_s": 8403.1,
+ "note": "173 scored before the Go limit; the other 69 are in ds-skillopt-rerun"
+}

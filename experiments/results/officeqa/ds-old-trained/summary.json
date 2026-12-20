@@ -1,0 +1,11 @@
+{
+ "adapter": "final",
+ "commit": "7c71bea9d3b5cac48e008e2a9f7a7718e635dedc",
+ "tasks": 172,
+ "repeats": 1,
+ "mean_score": 0.7151162790697675,
+ "solved_once": 0.7151162790697675,
+ "errors": 0,
+ "wall_s": 2987.6,
+ "note": "E9, OpenCode workspace learner"
+}

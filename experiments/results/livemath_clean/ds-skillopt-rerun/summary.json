@@ -1,0 +1,11 @@
+{
+ "adapter": "final_adapter",
+ "commit": null,
+ "tasks": 69,
+ "repeats": 1,
+ "mean_score": 0.5507246376811594,
+ "solved_once": 0.5507246376811594,
+ "errors": 0,
+ "wall_s": 3410.4,
+ "note": "the 69 items that hit the Go weekly limit"
+}

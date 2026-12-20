@@ -1,0 +1,10 @@
+{"id": "caliptra-kv-write-client-55ae5ed7-s01", "repeat": 1, "status": "ok", "score": 0.65, "error": null, "wall_s": 276.1, "tokens": 360785}
+{"id": "cva6-cva6-corpus-btb-37436bef-s02", "repeat": 1, "status": "ok", "score": 0.8571428571428572, "error": null, "wall_s": 533.9, "tokens": 756874}
+{"id": "fusesoc-clk-div-bdad8395-s01", "repeat": 1, "status": "ok", "score": 0.65, "error": null, "wall_s": 242.2, "tokens": 141644}
+{"id": "fusesoc-lfsr-8bit-441efdbc-s02", "repeat": 1, "status": "ok", "score": 0.65, "error": null, "wall_s": 201.0, "tokens": 199171}
+{"id": "opencores-mips-core-7868b494-s01", "repeat": 1, "status": "ok", "score": 0.15, "error": null, "wall_s": 1378.4, "tokens": 5441622}
+{"id": "opencores-nlprg9-8ac72f55-s01", "repeat": 1, "status": "ok", "score": 0.0, "error": null, "wall_s": 412.9, "tokens": 362223}
+{"id": "opencores-top-dcb4d327-s01", "repeat": 1, "status": "ok", "score": 0.0, "error": null, "wall_s": 1742.1, "tokens": 4457631}
+{"id": "opentitan-sysrst-ctrl-f407456a-s01", "repeat": 1, "status": "ok", "score": 0.65, "error": null, "wall_s": 1207.9, "tokens": 6697703}
+{"id": "pulp-glitch-free-clk-mux-43b366be-s02", "repeat": 1, "status": "ok", "score": 0.825, "error": null, "wall_s": 276.3, "tokens": 206322}
+{"id": "xiangshan-jumpunit-68e8aa3a-s01", "repeat": 1, "status": "ok", "score": 0.65, "error": null, "wall_s": 896.0, "tokens": 693369}

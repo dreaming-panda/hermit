@@ -1,0 +1,11 @@
+{
+ "adapter": "final",
+ "commit": "388129e2c41de6b9728a68c71b305c76f445497b",
+ "tasks": 242,
+ "repeats": 1,
+ "mean_score": 0.6487603305785123,
+ "solved_once": 0.6487603305785123,
+ "errors": 0,
+ "wall_s": 6848.8,
+ "note": ""
+}
