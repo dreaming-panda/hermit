@@ -225,6 +225,7 @@ class Trainer:
         self.judge = None                # set when the run starts (judge_for): a sandboxed judge is never imported here
         self.environments = None         # ... and the task set's own environments (task_environments), if any
         self._batch: dict | None = None  # the running step's batch, for an Evolver that launches it (run_batch)
+        self._batch_lock = threading.Lock()   # ... grown by concurrent launches (run_batch, written tasks)
         self._epoch_launched: set = set()   # ... and the training tasks its epoch's steps ran so far
         self._login_failed: LoginFailed | None = None   # a sign-in that failed inside a learner's tool call
         self.spec = find(d["evolver"]["name"], config.base)
@@ -526,9 +527,7 @@ class Trainer:
                                 environments=self.environments)
             batch["rollout_s"] += time.time() - t0
             batch["launched_s"] += time.time() - t0
-            batch["results"] = [r for r in batch["results"] if str(r["id"]) not in ids] + results
-            self.material.write(batch["step"], batch["epoch"], batch["parent"], batch["changed"], batch["results"],
-                                batch["feedback"], index=False)
+            self._add_to_batch(results)
             shown = [{k: r.get(k) for k in ("id", "status", "output", "judge", "cost_usd", "wall_s")}
                      | ({"unscored": r["unscored"]} if r.get("unscored") else {}) for r in results]
             return {"results": redact_value(shown), "material": str(self.material.step_dir(batch["step"]))}
@@ -538,6 +537,19 @@ class Trainer:
                             source="run",
                             input_schema={"type": "object", "required": ["task_ids"], "additionalProperties": False,
                                           "properties": {"task_ids": {"type": "array", "items": {"type": "string"}}}})
+
+    def _add_to_batch(self, results: list[dict]) -> None:
+        """Rollouts joining the running step's batch (its record and learning material, rewritten as it grows): the
+        training tasks run_batch ran, and the runs of a learner's calibrated written tasks (hermit.trainer.probes),
+        scored by their checks. A task's newer run replaces its older one."""
+        with self._batch_lock:
+            batch = self._batch
+            if batch is None:
+                raise ValueError("no step is running")
+            ids = {str(r["id"]) for r in results}
+            batch["results"] = [r for r in batch["results"] if str(r["id"]) not in ids] + list(results)
+            self.material.write(batch["step"], batch["epoch"], batch["parent"], batch["changed"], batch["results"],
+                                batch["feedback"], index=False)
 
     def _completed_steps(self) -> list[dict]:
         path = self.run_dir / "steps.jsonl"
@@ -837,16 +849,21 @@ class Trainer:
             box, stopped, alive = self._call(what, lambda: method(ctx), progress=progress,
                                              timeout_s=float(d["trainer"]["call_timeout_min"]) * 60, cancel=cancel)
         evolver_s = time.time() - e0
+        written: list = []
         if what == "step" and getattr(self, "_batch", None) is not None:
             # the batch the Evolver launched: the step's rollouts, its material indexed now
             results, rollout_s = self._batch["results"], self._batch["rollout_s"]
-            chunk = [str(r["id"]) for r in results]
+            # the step's tasks are its training tasks; a learner's written tasks in the batch are listed apart
+            train = set(self.data.splits["train"])
+            chunk = [str(r["id"]) for r in results if str(r["id"]) in train]
+            written = [str(r["id"]) for r in results if str(r["id"]) not in train]
             self.material.write(n, progress.epoch, parent, self._batch["changed"], results, self._batch["feedback"])
             evolver_s -= self._batch["launched_s"]           # the learner's time, its batch's apart
             if selection is not None:
                 covered = self._epoch_launched | set(chunk)
                 selection["coverage"] = {"epoch_tasks_run": len(covered),
-                                         "training_tasks": len(self.data.splits["train"]), "step_batch": len(chunk)}
+                                         "training_tasks": len(self.data.splits["train"]), "step_batch": len(chunk),
+                                         **({"written_tasks": len(written)} if written else {})}
         # What the learner could write is read by this process from here on: no link out of it, no pipe in it.
         for place in (self.ws.adapter, self.ws.state, self.ws.scratch, self.ws.output):
             drop_unsafe(place)
@@ -885,6 +902,7 @@ class Trainer:
         redact_tree(step_dir)                # the learner held its model's key
         (step_dir / "step_result.json").write_text(json.dumps(asdict(result), indent=1, default=str))
         record = {"step": n, "epoch": progress.epoch, "tasks": chunk, **({"bootstrap": True} if what == "bootstrap" else {}),
+                  **({"written_tasks": written} if written else {}),
                   **(selection or {}), "epoch_end": progress.is_epoch_end, **self._request(progress, result),
                   "rollout": {"mean_score": scored_mean(results),     # the agent's results only (unscored_cause)
                               "mean_all": (sum(float(r["judge"]["score"]) for r in results) / len(results)

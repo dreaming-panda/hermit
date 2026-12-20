@@ -1,99 +1,122 @@
 ---
 name: write-task
-description: How to turn a failure hypothesis into a probe task (a training task's environment, a new instruction and a check) that isolates one property, with templates to copy.
+description: How to turn a failure you found into a training task of your own (a training task's environment, a new instruction, a check and its reference) that targets one property, with templates to copy.
 ---
 
-# Writing a probe task
+# Writing a training task
 
-A probe is a task you write to test one hypothesis about why the agent fails. It runs like any task (the agent, the
-current or candidate skill, the base task's environment), but its only verifier is your check, and its result is
-evidence for you alone: it never counts as a score. Probes are cheap. Write them whenever a failure has more than one
-possible explanation.
+A task you write is training data. It runs like any training task (the agent, the current skill, the base task's
+environment), its only verifier is your check, and its runs with the current skill are scored rollouts of the step's
+batch: the reward your check gives is the agent's score on it, read by you and by the later steps' evidence. It stays
+in the registry across steps and epochs, so a task you write now is re-run with every later skill: it shows whether an
+edit fixed the failure it targets and whether a later edit broke it again.
+
+A wrong check teaches the wrong lesson. That is why each task carries a reference (what a correct run leaves) and is
+calibrated before it is kept: with no agent, the check must give 1 on the reference and 0 on a blank run. A task that
+fails calibration is refused with what the check said. The hidden validation tasks still decide which edits are kept,
+so tasks that teach the wrong lesson cost you steps, never the result.
 
 ## When to write one
 
-- A failing task could fail for several reasons (it misread the question, it applied a wrong rule, it ran out of
-  time, it formatted the answer wrongly): write one probe per reason, each changing only that one thing.
-- You believe a rule in your edit fixes a failure: write a probe that fails without the rule and passes with it, and
+- An original task fails and you can say why: write a task that isolates that failure (one variant per possible
+  reason when there are several: it misread the question, it applied a wrong rule, it ran out of time, it formatted
+  the answer wrongly).
+- A kind of failure shows up once in the split: write two or three variants of it, so the batch shows it often enough
+  to learn from and to see an edit fix it.
+- You believe a rule in your edit fixes a failure: write a task that fails without the rule and passes with it, and
   launch it with `current` and with `candidate`.
-- A failure looks like a fluke: write a smaller probe of the same structure to see whether it repeats.
 
-Do not write a probe that is a copy of an original task: launch the original instead.
+Do not write a copy of an original task: launch the original instead.
 
-## From hypothesis to task
+## From failure to task
 
-1. State the hypothesis as one sentence in `notes.md`: "the agent treats A implies B as B implies A", "the agent
-   never runs the tests before finishing", "the agent ignores the domain restriction x > 0".
-2. Start from the failing training task (`train/<id>/`) and change ONE property: the property the hypothesis is
-   about. Keep everything else (topic, length, format, environment) as close to the base as you can, so a different
-   outcome can only come from that property.
-3. Decide the outcome each hypothesis predicts: "if the hypothesis holds, the agent picks B; if not, it picks D".
-   A probe whose outcome you cannot predict tests nothing.
-4. Make the task small and fast: one question, one function, one field. A probe that takes as long as the original
-   gives you less evidence per launch.
+1. State the failure as one sentence in `notes.md`: "the agent treats A implies B as B implies A", "the agent never
+   runs the tests before finishing", "the agent ignores the domain restriction x > 0".
+2. Start from the failing training task (`train/<id>/`) and change ONE property: the property the failure is about.
+   Keep everything else (topic, length, format, environment) as close to the base as you can, so the outcome can only
+   come from that property.
+3. Know the correct outcome before you write the check: the correct option, the value of the field, the code change
+   that makes the targeted test pass. That is the reference. A task whose correct outcome you cannot state is no
+   training task.
+4. Make the task small and fast: one question, one function, one field.
 
-## Writing the check
+## Writing the check and its reference
 
 The check runs after the agent (as the task's verifier) and writes `{"reward": 0 or 1, "feedback": "..."}` to
-`$PROBE_REWARD`. It verifies the hypothesis, not the agent's effort:
+`$PROBE_REWARD`:
 
-- Compare against what the hypothesis predicts (the intended option label, the value of one field, one test's exit
-  code), never accept "any answer".
-- Write both outcomes: reward 1 when the agent shows the behaviour the skill should teach, 0 otherwise, with a
-  feedback that says what it saw ("picked D: reversed the implication").
+- Compare against the correct outcome (the intended option label, the value of one field, one test's exit code),
+  never accept "any answer".
+- Write both outcomes: reward 1 for a correct run, 0 otherwise, with feedback that says what it saw ("picked D:
+  reversed the implication").
 - Keep it deterministic: no randomness, no clock, no network, no files outside the agent's working directory (and
-  `$PROBE_OUTPUT` / `$PROBE_WORKSPACE` on local tasks). It may not use the base task's tests or solution: they are not
-  there.
-- Keep it robust: a check that crashes or writes nothing is `check_failed`, which tells you nothing. Test it in your
-  head on a right and on a wrong answer before you register it.
+  `$PROBE_OUTPUT` / `$PROBE_WORKSPACE` on tasks given as text). It may not use the base task's tests or solution: they
+  are not there.
+- Keep it robust: a check that crashes or writes nothing is `check_failed`, and such a run is no rollout.
+
+The reference is what a correct run leaves, and the check must accept it:
+
+- a task given as text: the agent's final answer, written as the agent writes it (for a multiple-choice question,
+  e.g. `<answer>C</answer>`); the check reads it from `$PROBE_OUTPUT`;
+- a task in its own environment: `{path: text}`, the workspace files a correct run leaves (the changed source file,
+  the `report.json`), written over the task's own and your `files` before the check runs.
+
+The blank run is the task as the agent finds it, with no answer and no change: the check must give 0 there. A check
+that passes the blank run passes an agent that did nothing.
 
 ## Reading the result
 
-- `ok` with reward 1 or 0: the agent's behaviour on that one property. Compare `current` with `candidate`.
-- `check_failed`: your check is broken (see the feedback); fix it with `update_task` and launch again.
+- `ok` with reward 1 or 0: the agent's score on that task, in the step's batch. Compare its runs across skills
+  (`list_tasks` lists each version's batch scores) and `current` with `candidate`.
+- `check_failed`: your check broke on this run (see the feedback); fix it with `update_task`.
 - `infra`: the environment failed; the launch was given back.
-- One probe is one observation: if the conclusion matters for your edit, write two variants.
+- One run is one observation: if a conclusion matters for your edit, write two variants.
 
-Write what each probe showed in `notes.md` (hypothesis, probe id, result, conclusion).
+Write what each task showed in `notes.md` (failure, task id, result, conclusion).
 
 ## Keeping the registry useful
 
-- `update_task(id, spec)` when a probe needs a sharper instruction or a fixed check (a new version; the old one stays
-  for its results).
-- `retire_task(id)` when its hypothesis is settled; keep the probes of open hypotheses for later steps.
-- Give each probe a name that says what it tests (`implication-reversed`, `runs-tests-before-done`).
+- `update_task(id, spec)` when a task needs a sharper instruction or a fixed check (a new version, calibrated again;
+  the old one stays for its results).
+- `retire_task(id)` when it no longer teaches anything (the agent has passed it with every skill since the failure was
+  fixed and nothing else rests on it), or when it turned out to target the wrong property.
+- Give each task a name that says what it targets (`implication-reversed`, `runs-tests-before-done`).
 
 ## Templates
 
 Copy from `templates/` and edit:
 
-- `templates/mcq/`: a multiple-choice variant (`task.md`: the question and options A-E) and `check.sh`, which
-  compares the agent's `<answer>` label with the intended one. Build the distractors so that each wrong option is what
-  one wrong rule gives: the implication reversed, the domain restriction dropped, a weaker or stronger constant.
-- `templates/harbor-code/`: a smaller subtask in the base task's repository (`instruction.md`) and `check.sh` or
-  `check.py`, which runs one targeted test in the working directory.
-- `templates/harbor-report/`: a report or JSON task that asks for one specific field (`instruction.md`) and
-  `check.py`, which validates that field.
-- `templates/behaviour/`: a behaviour probe (does the agent read the skill, use a tool, finish within a budget) whose
-  `check.sh` looks at the files the agent produced.
+- `templates/mcq/`: a multiple-choice variant (`task.md`: the question and options A-E), `check.sh`, which compares
+  the agent's `<answer>` label with the intended one, and `reference.txt`, the correct answer as the agent writes it.
+  Build the distractors so that each wrong option is what one wrong rule gives: the implication reversed, the domain
+  restriction dropped, a weaker or stronger constant.
+- `templates/harbor-code/`: a smaller subtask in the base task's repository (`instruction.md`), `check.sh` or
+  `check.py`, which runs one targeted test in the working directory, and `reference/`, the files a correct change
+  leaves.
+- `templates/harbor-report/`: a report or JSON task that asks for one specific field (`instruction.md`), `check.py`,
+  which validates that field, and `reference/report.json`.
+- `templates/behaviour/`: a behaviour task (does the agent use the skill's procedure, finish within a budget) whose
+  `check.sh` looks at the files the agent produced, and `reference/done.txt`.
 
-The instruction goes in the spec's `instruction`, the check's text in `check`; for a task in its own environment,
-extra files in `files`.
+The instruction goes in the spec's `instruction`, the check's text in `check`, the reference in `reference` (text, or
+`{path: text}` from the files under `reference/`); for a task in its own environment, extra files in `files`.
 
 ## Anti-patterns
 
 - **Self-confirming check**: `echo '{"reward": 1}' > "$PROBE_REWARD"` whatever the agent did, or a check that only
-  tests that an answer exists. It always passes and shows nothing.
+  tests that an answer exists. Calibration refuses it (it passes the blank run).
 - **Leaking the answer**: the instruction contains what the check expects ("the answer is C", the expected value of
-  the field). The probe then tests copying, not the property.
+  the field, the reference). The task then trains copying, not the property.
 - **A copy of an original task**: the same instruction as the base task. Launch the original instead.
 - **Network or hidden material**: a check that downloads something, or reads `/tests`, `/solution`, `/logs` or a path
   outside the agent's working directory. It is refused or fails, and it is not the agent's behaviour.
-- **Several hypotheses at once**: a variant that changes the implication and the domain and the constant. When it
+- **Several properties at once**: a variant that changes the implication and the domain and the constant. When it
   fails you do not know which change mattered.
-- **Nondeterministic check**: one that depends on time, randomness or the order of files. Its result cannot be
-  compared across launches.
+- **Nondeterministic check**: one that depends on time, randomness or the order of files. Its scores cannot be
+  compared across steps.
+- **A wrong reference**: a check written to accept an answer you have not verified. Work the variant out before you
+  write the check; when unsure, make the variant simpler.
 
 `register_task` warns about the common ones (a check that never writes 0, an instruction holding the check's expected
-literal, a check reading paths outside the workspace, an instruction identical to the base task's). The warnings do not
-block registration; read them and fix the probe.
+literal or the reference, a check reading paths outside the workspace, an instruction identical to the base task's).
+The warnings do not block registration; read them and fix the task.

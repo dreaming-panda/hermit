@@ -8,15 +8,23 @@ instruction (`instruction.md`) and, for a task in its own environment (a Harbor 
 Never its `solution/`, and its `tests/` only with `tests=True` (the method's `expose_train_tests`).
 
 `write_task(spec, task_id, provenance)` checks a task the learner wrote, a training task's environment with a new
-instruction and a check the learner wrote, and writes it into the run's registry, `registry/<task_id>/` (task ids
-`probe-<name>-v<k>`: the Evolver keeps the registry's versions): `spec.json`, `provenance.json` and the task itself.
-The check must parse (`bash -n`, or Python's compile for a python script) and neither it nor the instruction may name
-the base task's tests or solution (`/tests`, `/solution`, `solution/`); files stay inside the workspace, never under
-tests/ or solution/. `run_written_tasks(task_ids, adapter, label)` runs registered tasks through the run's acting
-agent and rollout machinery (its sandbox, its network policy, its retries of a run that is not the agent's result) and
-returns what each check said; each run's record is kept in `registry/<task_id>/runs/<label>/`. A written task (a probe)
-is never scored: its check's 0/1 is evidence for the learner only, kept out of the step's rollouts, the material's
-means, every gate and every report.
+instruction, a check the learner wrote and its reference (what a correct run leaves: the final answer of a task given
+as text, files of the workspace for a task in its own environment), and writes it into the run's registry,
+`registry/<task_id>/` (task ids `probe-<name>-v<k>`: the Evolver keeps the registry's versions): `spec.json`,
+`provenance.json` and the task itself. The check must parse (`bash -n`, or Python's compile for a python script) and
+neither it nor the instruction may name the base task's tests or solution (`/tests`, `/solution`, `solution/`); files
+stay inside the workspace, never under tests/ or solution/. The reference is never shown to the acting agent.
+
+`calibrate_task(task_id)` runs the written task's check twice with no agent: on its reference (the check must say 1)
+and on a blank run (no answer; the environment's workspace as the task gives it: the check must say 0); a task whose
+check passes both is calibrated (`calibration.json`), the only kind a learner's training batch may take.
+
+`run_written_tasks(task_ids, adapter, label, batch)` runs registered tasks through the run's acting agent and rollout
+machinery (its sandbox, its network policy, its retries of a run that is not the agent's result) and returns what each
+check said; each run's record is kept in `registry/<task_id>/runs/<label>/`. With `batch` (the current skill's runs of
+calibrated tasks), each run whose check gave 0 or 1 is a training rollout: its record joins the step's batch and
+learning material, scored by the check (Trainer._add_to_batch). A written task is never a validation or test task:
+it never reaches a gate's score, an eval or a report.
 
 - Harbor task set (environment.harbor): the task is a directory named as its base task's: the base's `task.toml` (its
   [verifier.env] and [solution.env] left out: the check never holds the base verifier's variables) and
@@ -227,8 +235,9 @@ def validate(spec: dict, train: set, *, local: bool) -> dict:
     """A written task's spec checked (or ValueError): base_task a training task, name, instruction, check (it parses;
     it names no tests/ or solution/ of the base task), files (inside the workspace, never under tests/ or solution/)."""
     if not isinstance(spec, dict):
-        raise ValueError("a written task is an object {base_task, name, instruction, check, files?, rationale}")
-    unknown = set(spec) - {"base_task", "name", "instruction", "check", "files", "rationale"}
+        raise ValueError("a written task is an object {base_task, name, instruction, check, reference, files?, "
+                         "rationale}")
+    unknown = set(spec) - {"base_task", "name", "instruction", "check", "files", "rationale", "reference"}
     if unknown:
         raise ValueError(f"unknown fields {sorted(unknown)}")
     base = str(spec.get("base_task") or "")
@@ -262,8 +271,22 @@ def validate(spec: dict, train: set, *, local: bool) -> dict:
             raise ValueError(f"file {path!r}: at most {MAX_FILE} characters")
     if sum(len(t) for t in files.values()) > MAX_FILES:
         raise ValueError(f"files: at most {MAX_FILES} characters in all")
+    reference = spec.get("reference")
+    if local:
+        if not isinstance(reference, str) or not reference.strip() or len(reference) > MAX_INSTRUCTION:
+            raise ValueError("reference: the final answer a correct run gives (text), which the check must accept")
+    else:
+        if not isinstance(reference, dict) or not reference or \
+                not all(isinstance(v, str) for v in reference.values()):
+            raise ValueError("reference: {relative path: text}, the workspace files a correct run leaves (over the "
+                             "task's own and `files`), which the check must accept")
+        for path, text in reference.items():
+            if _relative(path).parts[0] in ("tests", "solution"):
+                raise ValueError(f"reference file {path!r}: never under tests/ or solution/")
+        if sum(len(t) for t in reference.values()) > MAX_FILES:
+            raise ValueError(f"reference: at most {MAX_FILES} characters in all")
     return {"base_task": base, "name": name, "instruction": instruction, "check": check, "files": dict(files),
-            "rationale": str(spec.get("rationale") or "")}
+            "reference": reference, "rationale": str(spec.get("rationale") or "")}
 
 
 def _without_env(text: str) -> str:
@@ -341,6 +364,32 @@ class ProbePipeline:
                 source.write_text(text)
                 environment.upload(source, str(_relative(path)))
         return self.pipeline(given, adapter, **kwargs)
+
+
+class ReferencePipeline:
+    """A written task's calibration, no agent: the run's answer is its reference (`blank`: none), and for a task in its
+    own environment the reference files are put in the workspace (over the task's `files`) before its verifier runs
+    the check."""
+    refuses = None
+
+    def __init__(self, specs: dict[str, dict], where: dict[str, Path], blank: bool):
+        self.specs, self.where, self.blank = specs, where, blank
+
+    def __call__(self, given: dict, adapter, **kwargs):
+        from hermit.common import RunOutput
+        spec = self.specs[str(given.get("id"))]
+        environment = kwargs.get("environment")
+        if environment is not None:
+            staged = self.where[str(given["id"])] / "files"
+            files = {**(spec.get("files") or {}), **({} if self.blank else (spec.get("reference") or {}))}
+            for path, text in files.items():
+                source = staged / _relative(path)
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(text)
+                environment.upload(source, str(_relative(path)))
+            return RunOutput(output="", cost_usd=0.0, tokens=0, extra={"calibration": True})
+        return RunOutput(output="" if self.blank else str(spec.get("reference") or ""), cost_usd=0.0, tokens=0,
+                         extra={"calibration": True})
 
 
 class _NoMemo:
@@ -504,7 +553,7 @@ def tools_for(trainer) -> dict:
                         trainer.environments.reward_key)
         (place / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1))
         record = {"id": task_id, **spec, **(provenance or {}), "kind": "local" if local else "environment",
-                  "written": time.strftime("%Y-%m-%dT%H:%M:%S"), "scored": False}
+                  "written": time.strftime("%Y-%m-%dT%H:%M:%S"), "scored": "training only, once calibrated"}
         (place / "provenance.json").write_text(json.dumps(redact_value(record), ensure_ascii=False, indent=1))
         return {"id": task_id, "dir": str(place), "kind": record["kind"]}
 
@@ -522,14 +571,53 @@ def tools_for(trainer) -> dict:
         row = {**dict(base.public), "id": task_id, "instruction": spec["instruction"]}
         return Task(task_id, row, {"task_dir": str(dirs[0])}), spec
 
+    def _calibrated(task_id: str) -> bool:
+        path = place_of(task_id) / "calibration.json"
+        try:
+            return bool(json.loads(path.read_text()).get("calibrated"))
+        except (OSError, ValueError):
+            return False
+
     def sandbox_of(work: Path, readable: list):
         from hermit.sandbox import Sandbox
         return Sandbox(enabled=trainer.enforce is not None, network="isolated", role="probe_check", framework=False,
                        readable=list(readable), enforce=trainer.enforce or "required",
                        record_dir=trainer.run_dir / "sandbox")
 
+    def calibrate_task(task_id: str, check_timeout_s: float = CHECK_TIMEOUT_S) -> dict:
+        """The check on the reference (it must say 1) and on a blank run (it must say 0), no agent; calibration.json."""
+        task, spec = task_of(str(task_id))
+        place = place_of(task_id)
+        verdicts, problems = {}, []
+        for which, want in (("reference", 1.0), ("blank", 0.0)):
+            run = place / "calibration" / which
+            if run.exists():
+                shutil.rmtree(run)
+            run.mkdir(parents=True)
+            checks = {}
+            if local:
+                shutil.copyfile(place / "check", run / "check")
+                checks[task.id] = run
+            records = run_tasks([task], None, ReferencePipeline({task.id: spec}, {task.id: run}, which == "blank"),
+                                ProbeJudge(checks, sandbox_of, check_timeout_s), concurrency=1, part="evolver",
+                                environments=_NoMemo(trainer.environments) if not local else None)
+            said = outcome(records[0]) if records else {"status": "error", "reward": None, "feedback": "no run"}
+            verdicts[which] = {k: said.get(k) for k in ("status", "reward", "feedback")}
+            if said["status"] in ("infra", "unavailable", "error"):
+                problems.append(f"the {which} run did not complete ({said['status']}): {said['feedback'][-300:]}")
+            elif said["status"] == "check_failed":
+                problems.append(f"the check failed on the {which} run: {said['feedback'][-600:]}")
+            elif said["reward"] != want:
+                problems.append(f"the check gave {said['reward']:.0f} on the {which} run, not {want:.0f}"
+                                + (": it does not accept the reference" if which == "reference" else
+                                   ": it passes a run that did nothing") + f" (its feedback: {said['feedback'][-300:]})")
+        done = {"id": task_id, "calibrated": not problems, "runs": verdicts, "problems": problems,
+                "infra": any(v["status"] in ("infra", "unavailable", "error") for v in verdicts.values())}
+        (place / "calibration.json").write_text(json.dumps(done, ensure_ascii=False, indent=1))
+        return done
+
     def run_written_tasks(task_ids: list, adapter: str | None = None, label: str = "runs",
-                          check_timeout_s: float = CHECK_TIMEOUT_S) -> dict:
+                          check_timeout_s: float = CHECK_TIMEOUT_S, batch: bool = False) -> dict:
         if not LABEL.fullmatch(str(label)):
             raise ValueError(f"label {label!r}: letters, digits, '_', '.' and '-'")
         if len(set(task_ids)) != len(task_ids):
@@ -543,6 +631,8 @@ def tools_for(trainer) -> dict:
             answers[task_id] = {"id": task_id}
             try:
                 task, spec = task_of(str(task_id))
+                if batch and not _calibrated(task_id):
+                    raise ValueError("only a calibrated written task joins the step's batch (calibrate_task)")
                 answers[task_id]["base_task"] = spec["base_task"]
                 marked = memo.unavailable(spec["base_task"]) if memo is not None else None
                 if marked:
@@ -572,16 +662,24 @@ def tools_for(trainer) -> dict:
                                     environments=_NoMemo(trainer.environments) if not local else None)
             finally:
                 shutil.rmtree(snapshot, ignore_errors=True)
+            scored = []
             for record in records:
                 run = where[record["id"]]
-                record = redact_value({**record, "log": trainer._visible_log(record), "probe": True, "scored": False,
-                                       "adapter": str(target)})
+                said = outcome(record)
+                in_batch = batch and said["status"] == "ok"
+                record = redact_value({**record, "log": trainer._visible_log(record), "probe": True,
+                                       "written": True, "scored": in_batch, "adapter": str(target),
+                                       "base_task": answers[record["id"]].get("base_task")})
                 (run / "record.json").write_text(json.dumps(record, ensure_ascii=False, indent=1, default=str))
                 answer = {**answers[record["id"]], **outcome(record), "record": str(run / "record.json"),
                           "log": record.get("log"), "cost_usd": record.get("cost_usd"), "wall_s": record.get("wall_s"),
                           "actor": {k: (record.get("pipeline_extra") or {}).get(k) for k in ("backend", "model")}}
                 (run / "result.json").write_text(json.dumps(answer, ensure_ascii=False, indent=1, default=str))
-                answers[record["id"]] = answer
+                answers[record["id"]] = {**answer, "batch": in_batch}
+                if in_batch:
+                    scored.append(record)
+            if scored:                                   # the step's training rollouts, scored by their checks
+                trainer._add_to_batch(scored)
         return {"results": [answers[t] for t in task_ids]}
 
     return {
@@ -598,11 +696,17 @@ def tools_for(trainer) -> dict:
             input_schema={"type": "object", "required": ["spec", "task_id"], "additionalProperties": False,
                           "properties": {"spec": {"type": "object"}, "task_id": {"type": "string"},
                                          "provenance": {"type": "object"}}}),
+        "calibrate_task": FunctionTool(
+            "calibrate_task", "Calibrate a written task, no agent: its check must accept its reference (1) and reject "
+            "a blank run (0).", calibrate_task, source="run",
+            input_schema={"type": "object", "required": ["task_id"], "additionalProperties": False,
+                          "properties": {"task_id": {"type": "string"}, "check_timeout_s": {"type": "number"}}}),
         "run_written_tasks": FunctionTool(
             "run_written_tasks", "Run written tasks of the registry through the run's agent; each check's 0/1 or "
-            "check_failed, never scored. Its cost counts toward the run's budget.", run_written_tasks, source="run",
+            "check_failed. With batch (calibrated tasks, the step's adapter), each checked run joins the step's batch "
+            "as a training rollout. Its cost counts toward the run's budget.", run_written_tasks, source="run",
             input_schema={"type": "object", "required": ["task_ids"], "additionalProperties": False,
                           "properties": {"task_ids": {"type": "array", "items": {"type": "string"}},
                                          "adapter": {"type": "string"}, "label": {"type": "string"},
-                                         "check_timeout_s": {"type": "number"}}}),
+                                         "check_timeout_s": {"type": "number"}, "batch": {"type": "boolean"}}}),
     }

@@ -183,6 +183,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   subtask, a report field, a behaviour probe); a benchmark's guide through `probe_guide` (LiveMath's and WorkBuddy Code
   closed's); `register_task` warns about likely anti-patterns. Configs: `examples/livemath/skillopt_explore/run_opencode_go_clean.yaml`,
   `examples/workbuddy/code_closed/skillopt_explore_opencode_go.yaml`.
+- `skillopt_explore`'s written tasks are training data: each carries a reference (what a correct run leaves: the final
+  answer of a task given as text, workspace files of one in its own environment; never shown to the agent) and is kept
+  only once calibrated (`calibrate_task`, no agent: its check gives 1 on the reference and 0 on a blank run); its runs
+  with the current skill join the step's batch, scored by the check (`Trainer._add_to_batch`; the step's record lists
+  them as `written_tasks`, apart from its training `tasks` and `coverage`), and it stays in the registry for every
+  later step. Written tasks take at least `min_written_launches` (formerly `min_probe_launches`) and at most
+  `max_written_launches` (`auto`: half) of a step's launches. They never reach validation, the gate or an eval.
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format
   error, a verifier's `environment_failed` beside no reward, as a grader writes when the unpatched tree fails too;

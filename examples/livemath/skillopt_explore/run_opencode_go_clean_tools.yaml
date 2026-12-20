@@ -40,12 +40,12 @@ evolver:
     web_search: false
     session_timeout_s: 3600
     max_launches_per_step: null                  # exactly SkillOpt's batch a step (40, then 29)
-    min_probe_launches: 4                        # of them the learner's own probes, at least
+    min_written_launches: 4                      # of them the learner's own written questions, at least
     max_reprompts: 3                             # a session that stops early is told what is left
     seed_batch: false                            # the first step's batch is the learner's too
     fallback_batch: true                         # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false
-    probe_guide: ../utils/probe-guide.md          # LiveMath's guide to probes, beside the write-task skill
+    probe_guide: ../utils/probe-guide.md          # LiveMath's guide to written tasks, beside the write-task skill
     learn_tools: true                            # the agent's tools too
     total_steps: 8                               # 4 epochs of two steps: the learning rate's cosine from 4 to 2
     minibatch_size: 8

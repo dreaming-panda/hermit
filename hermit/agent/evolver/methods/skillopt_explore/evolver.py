@@ -27,21 +27,29 @@ over a task registry that persists across steps (state/skillopt.json's explore.r
 resume; the tasks themselves in the run's registry/, hermit.trainer.probes):
 
   list_tasks()                  the original training tasks and the registered ones, each version with its results
-  register_task(spec)           a task it wrote: a training task's environment (base_task), a new instruction, files,
-                                and its own check (the task's only verifier: its 0/1 is evidence only, never scored),
-                                with its rationale; checked before it is kept (the check parses; nothing of the base
-                                task's tests or solution); its id probe:<name>@v1
+  register_task(spec)           a training task it wrote: a training task's environment (base_task), a new
+                                instruction, files, its own check (the task's only verifier) and its reference (what a
+                                correct run leaves), with its rationale; checked (the check parses; nothing of the base
+                                task's tests or solution) and calibrated with no agent (the check gives 1 on the
+                                reference and 0 on a blank run) before it is kept; its id probe:<name>@v1
   update_task(id, spec)         a new version (the older ones kept, for provenance, no longer launchable)
   retire_task(id)               no longer launchable
   launch(task_ids, skill)       original training ids and registry ids, at once, through the run's rollout machinery,
-                                with the current skill or its candidate (edits.json applied); at most
+                                with the current skill or its candidate (edits.json applied); exactly
                                 `max_launches_per_step` launches a step (null: the step's batch size), both kinds
-                                counted, a launch whose environment failed (infra) given back
+                                counted, written tasks at least `min_written_launches` and at most
+                                `max_written_launches` of them, a launch whose environment failed (infra) given back
   read_trajectory(handle), budget()
 
-The session is told, each step: review the registry and the results, register or update tasks that test specific
-hypotheses about the failures, decide which original and registered tasks to launch (within the cap), then write the
-edit.
+Written tasks are training data. A calibrated written task's run with the current skill is a training rollout of the
+step's batch like an original task's, scored by its check: it is in the step's learning material (SkillOpt's fallback
+reflection, the later steps' evidence) and in the step's rollout mean (the step's record lists the written tasks apart
+from its training tasks, `written_tasks`). They persist across steps and epochs, a growing set of targeted training
+tasks beside the split's. They never reach validation or test: the gate is the hidden validation split's alone, so a
+wrong check can mislead the learner but never decide what is kept. Runs with the candidate are evidence only.
+
+The session is told, each step: review the registry and the results, write or update training tasks aimed at the
+failures it finds, decide which original and written tasks to launch (within the cap), then write the edit.
 
 Its edits go through SkillOpt's update path as SkillOpt's merged patch would: ranked under the step's learning rate,
 applied, checked and gated on validation. With `fallback_batch: true`, a session that launched no batch is followed by
@@ -96,7 +104,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 READ_LIMIT = 50_000
 HANDLE = re.compile(r"L[0-9]{1,5}")
 REGISTRY_ID = re.compile(r"probe:([a-z0-9][a-z0-9_-]{0,47})(?:@v([0-9]{1,4}))?")
-SPEC_KEYS = {"base_task", "name", "instruction", "check", "files", "rationale"}
+SPEC_KEYS = {"base_task", "name", "instruction", "check", "reference", "files", "rationale"}
 
 
 def claude_actor(record: dict) -> bool:
@@ -189,6 +197,9 @@ def lint_probe(spec: dict, base_instruction: str | None) -> list[str]:
             if re.search(rf"\b(answer|correct|solution)\b[^.\n]{{0,30}}\b{re.escape(value)}\b", instruction, re.I):
                 out.append(f"the instruction says the answer the check expects ({value!r}): it gives it away")
                 break
+    reference = spec.get("reference")
+    if isinstance(reference, str) and len(reference.strip()) >= 8 and reference.strip() in instruction:
+        out.append("the instruction holds the reference answer: it gives it away")
     paths = sorted({m.group(0) for m in OUTSIDE.finditer(check)})
     if paths:
         out.append(f"the check names paths outside the agent's working directory ({', '.join(paths[:3])}): use "
@@ -211,12 +222,14 @@ class Harness:
     read_trajectory, budget."""
 
     def __init__(self, evolver: "SkillOptExploreEvolver", ctx: StepContext, root: Path, training: dict, cap: int,
-                 skill: str, claude: bool, state: dict, reserve: int = 0):
+                 skill: str, claude: bool, state: dict, reserve: int = 0, most: int | None = None):
         self.evolver, self.ctx, self.root = evolver, ctx, root
         self.training, self.train = training, {t["id"] for t in training["tasks"]}
         self.cap, self.used, self.refunded, self.count = cap, 0, 0, 0
-        # the step's launches: exactly `cap`, `reserve` of them registered tasks (probes); originals the rest
-        self.reserve = max(0, min(int(reserve), cap))
+        # the step's launches: exactly `cap`; at least `reserve` and at most `most` of them written tasks, originals
+        # the rest
+        self.most = cap if most is None else max(0, min(int(most), cap))
+        self.reserve = max(0, min(int(reserve), self.most))
         self.kinds = {"original": 0, "registered": 0}       # launches charged, by kind
         self.filling = False                                # the Evolver's own fill: the reserve does not hold
         self.skill, self.claude, self.state = skill, claude, state
@@ -282,13 +295,28 @@ class Harness:
                                  "update_task makes a new version of it")
             v = len(entry["versions"]) + 1 if entry else 1
             version = self._write(name, v, spec, "registered")
-            version["warnings"] = lint_probe(spec, self._base_instruction(spec["base_task"]))
+        self._calibrate(version)                         # outside the lock: a run in the task's environment
+        version["warnings"] = lint_probe(spec, self._base_instruction(spec["base_task"]))
+        with self.lock:
+            entry = self.registry.get(name)
             if entry is None:
                 entry = self.registry[name] = {"versions": []}
             entry["versions"].append(version)
             entry.update(active=v, retired=False)
-        return {"id": version["id"], "version": v, "base_task": spec["base_task"],
+        return {"id": version["id"], "version": v, "base_task": spec["base_task"], "calibrated": True,
                 **({"warnings": version["warnings"]} if version["warnings"] else {})}
+
+    def _calibrate(self, version: dict) -> None:
+        """The written task's check on its reference (1) and on a blank run (0), no agent and no launch charged; a task
+        that fails it is refused (ValueError) and never kept."""
+        said = self.ctx.tools["calibrate_task"](task_id=version["task_id"],
+                                                check_timeout_s=float(self.p.get("check_timeout_s") or 300))
+        version["calibration"] = {k: said.get(k) for k in ("calibrated", "runs", "problems")}
+        if not said.get("calibrated"):
+            raise ValueError("not registered: its calibration failed, so its check cannot score the agent: "
+                             + "; ".join(said.get("problems") or ["no verdict"])
+                             + (" (the runs did not complete: register it again)" if said.get("infra") else
+                                ". Fix the check or the reference and register it again."))
 
     def _base_instruction(self, task_id: str) -> str | None:
         """A training task's instruction, as the training view holds it."""
@@ -305,10 +333,12 @@ class Harness:
                                 "name": name})
             v = len(entry["versions"]) + 1
             version = self._write(name, v, given, f"update of {old['id']}")
-            version["warnings"] = lint_probe(given, self._base_instruction(given["base_task"]))
+        self._calibrate(version)
+        version["warnings"] = lint_probe(given, self._base_instruction(given["base_task"]))
+        with self.lock:
             entry["versions"].append(version)
             entry["active"] = v
-        return {"id": version["id"], "version": v, "replaces": old["id"],
+        return {"id": version["id"], "version": v, "replaces": old["id"], "calibrated": True,
                 **({"warnings": version["warnings"]} if version["warnings"] else {})}
 
     def retire_task(self, id: str, reason: str = "") -> dict:
@@ -327,7 +357,9 @@ class Harness:
             row = {"id": active["id"], "name": name, "base_task": active["spec"]["base_task"],
                    "rationale": str(active["spec"].get("rationale") or "")[:500],
                    "instruction": clip_middle(str(active["spec"].get("instruction") or ""), 400),
-                   "versions": [{"id": v["id"], "step": v["step"], **_tally(v["results"])} for v in entry["versions"]]}
+                   "versions": [{"id": v["id"], "step": v["step"], **_tally(v["results"]),
+                                 "batch_scores": [r["reward"] for r in v["results"] if r.get("batch")]}
+                                for v in entry["versions"]]}
             (retired if entry.get("retired") else registered).append(row)
         return {"original": {"count": len(original), "view": "train/", "kind": self.training.get("kind"),
                              "tasks": original},
@@ -339,11 +371,14 @@ class Harness:
         with self.lock:
             total = self.cap - self.used
             probes = min(total, max(0, self.reserve - self.kinds["registered"]))
-            return {"launches_left": total, "probe_reserve_left": probes, "originals_left": total - probes}
+            written = min(total, max(0, self.most - self.kinds["registered"]))
+            return {"launches_left": total, "probe_reserve_left": probes, "originals_left": total - probes,
+                    "written_left": written}
 
     def budget(self) -> dict:
         run = self.ctx.tools.get("budget")
-        return {**self.left(), "launches_this_step": self.cap, "probe_reserve": self.reserve, "used": self.used,
+        return {**self.left(), "launches_this_step": self.cap, "probe_reserve": self.reserve,
+                "written_most": self.most, "used": self.used,
                 "used_by_kind": dict(self.kinds), "given_back_infra": self.refunded,
                 **({"run_budget": run().get("remaining")} if run else {})}
 
@@ -406,6 +441,9 @@ class Harness:
                 elif ident.startswith("probe:"):
                     with self.lock:
                         name, entry, version = self._resolve(ident)
+                    if skill == "current" and version["id"] in self.batch and \
+                            self.batch[version["id"]].get("status") not in ("infra", "unavailable", "error"):
+                        raise LookupError(f"{version['id']!r} is in this step's batch already")
                     valid.append((i, "registered", version["id"], version))
                 else:
                     raise LookupError(f"{ident!r} is not a training task or a registered task (list_tasks)")
@@ -415,12 +453,15 @@ class Harness:
         with self.lock:
             for i, kind, ident, version in valid:
                 left = self.left()
-                room = left["launches_left"] if kind == "registered" or self.filling else left["originals_left"]
+                room = left["written_left"] if kind == "registered" else \
+                    left["launches_left"] if self.filling else left["originals_left"]
                 if room <= 0:
                     answers[i] = {"index": i, "id": ident, "kind": kind, "status": "rejected", "reason":
                                   f"no launch left this step ({self.cap} in all)" if left["launches_left"] <= 0 else
-                                  f"the step's last {left['probe_reserve_left']} launches are reserved for registered "
-                                  "tasks (probes you write): register_task, then launch them"}
+                                  f"written tasks may take at most {self.most} of the step's {self.cap} launches"
+                                  if kind == "registered" else
+                                  f"the step's last {left['probe_reserve_left']} launches are reserved for your "
+                                  "written tasks: register_task, then launch them"}
                     continue
                 taken.append((i, kind, ident, version))
                 self.used += 1
@@ -466,9 +507,10 @@ class Harness:
                 jobs["original"] = pool.submit(ctx.tools["run_agent"], task_ids=[t for _, t in originals],
                                                adapter=str(adapter))
             if registered:
+                # with the current skill: the step's batch, scored by their checks; with the candidate: evidence
                 jobs["registered"] = pool.submit(ctx.tools["run_written_tasks"],
                                                  task_ids=[v["task_id"] for _, _, v in registered],
-                                                 adapter=str(adapter), label=self.label,
+                                                 adapter=str(adapter), label=self.label, batch=skill == "current",
                                                  check_timeout_s=float(p.get("check_timeout_s") or 300))
             for key, job in jobs.items():
                 try:
@@ -507,7 +549,7 @@ class Harness:
             elif row is not None:
                 handle = self._keep({**row, "trajectory": row.get("log")}, f"training task {tid} (candidate)",
                                     answer)
-            answers[i] = {"index": i, "id": tid, "kind": "original", "probe": False, "batch": skill == "current",
+            answers[i] = {"index": i, "id": tid, "kind": "original", "written": False, "batch": skill == "current",
                           **answer, **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
             if skill == "current":
                 with self.lock:
@@ -540,14 +582,20 @@ class Harness:
                         record = None
                 if record is not None:
                     handle = self._keep({**record, "trajectory": record.get("log")},
-                                        f"registered task {rid} (base {version['spec']['base_task']}): its check "
+                                        f"written task {rid} (base {version['spec']['base_task']}): its check "
                                         f"said {answer['status']}", answer)
+            in_batch = bool(r is not None and r.get("batch"))
             answers[i] = {"index": i, "id": rid, "kind": "registered", "base_task": version["spec"]["base_task"],
-                          "probe": True, **answer,
+                          "written": True, "batch": in_batch, **answer,
                           **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
             with self.lock:
                 version["results"].append({"step": ctx.progress.step, "skill": skill, "status": answer["status"],
-                                           "reward": answer.get("reward"), **({"handle": handle} if handle else {})})
+                                           "reward": answer.get("reward"), "batch": in_batch,
+                                           **({"handle": handle} if handle else {})})
+                if skill == "current":
+                    self.batch[version["id"]] = answers[i]
+                    if in_batch:
+                        self.state.setdefault("seen", {})[version["id"]] = answer["reward"]
             self._log(skill, "registered", {"id": rid, "task_id": version["task_id"],
                                             "rationale": version["spec"].get("rationale")},
                       {**answers[i], **({"record": r.get("record")} if r else {})})
@@ -587,10 +635,15 @@ class Harness:
         batch = sum(1 for c in charged if c["kind"] == "original" and c["skill"] == "current")
         candidate = sum(1 for c in charged if c["kind"] == "original" and c["skill"] == "candidate")
         probes = sum(1 for c in charged if c["kind"] == "registered")
+        written = sum(1 for c in charged if c["kind"] == "registered" and c["result"].get("batch"))
         return {"cap": self.cap, "charged": self.used, "given_back_infra": self.refunded,
-                "probe_reserve": self.reserve,
-                "rollouts": {"batch": batch, "candidate": candidate, "registered": probes,
+                "probe_reserve": self.reserve, "written_most": self.most,
+                "rollouts": {"batch": batch, "batch_written": written, "candidate": candidate, "registered": probes,
                              "total": batch + candidate + probes},
+                "batch_scores": {"original": [c["result"].get("reward") for c in charged if c["kind"] == "original"
+                                              and c["skill"] == "current" and c["result"].get("reward") is not None],
+                                 "written": [c["result"].get("reward") for c in charged
+                                             if c["kind"] == "registered" and c["result"].get("batch")]},
                 "original": {"launched": len(orig), **_tally(orig)},
                 "registered": {"launched": len(mine), **_tally(mine)},
                 "registry": {"registered": sorted(v["id"] for e in self.registry.values() for v in e["versions"]
@@ -605,20 +658,25 @@ class Harness:
         obj = {"type": "object"}
         out = [
             Tool("list_tasks", "Every task you may launch: the original training tasks (ids, a title, metadata, the "
-                 "last default-batch score of each one seen; their data read-only under train/<dir>/) and the tasks "
-                 "registered in the run's registry (active and retired), each version with its launches' results "
-                 "(rewards, check_failed, infra).", self.list_tasks, source="run",
+                 "last batch score of each one seen; their data read-only under train/<dir>/) and the training tasks "
+                 "you wrote (the run's registry, active and retired), each version with its launches' results "
+                 "(rewards, check_failed, infra) and its batch scores.", self.list_tasks, source="run",
                  input_schema={**obj, "additionalProperties": False}),
-            Tool("register_task", "Register a task you wrote to test a hypothesis about a failure: spec = {base_task "
-                 "(a training task: its environment), name, instruction, check (a script, the task's only verifier, "
-                 "run after the agent; it writes {\"reward\": 0 or 1, \"feedback\": ...} to $PROBE_REWARD), files? "
-                 "({path: text} put in the agent's working directory), rationale (the hypothesis and why)}. Checked "
-                 "first (the check parses; nothing of the base task's tests or solution). It stays registered "
-                 "across steps. Returns its id, probe:<name>@v1.", self.register_task, source="run",
+            Tool("register_task", "Register a training task you wrote, aimed at a failure: spec = {base_task (a "
+                 "training task: its environment), name, instruction, check (a script, the task's only verifier, run "
+                 "after the agent; it writes {\"reward\": 0 or 1, \"feedback\": ...} to $PROBE_REWARD), reference "
+                 "(what a correct run leaves: the final answer as text for a task given as text, {path: text} files "
+                 "of the workspace for a task in its own environment; never shown to the agent), files? ({path: "
+                 "text} put in the agent's working directory), rationale (the failure it targets and why)}. Checked "
+                 "(the check parses; nothing of the base task's tests or solution), then calibrated with no agent: "
+                 "the check must give 1 on the reference and 0 on a blank run, else it is refused with what the "
+                 "check said. Its runs with the current skill are scored training rollouts of the step's batch; it "
+                 "stays registered across steps. Returns its id, probe:<name>@v1.", self.register_task, source="run",
                  input_schema={**obj, "required": ["spec"], "additionalProperties": False,
                                "properties": {"spec": obj}}),
             Tool("update_task", "A new version of a registered task (its spec's fields you give over the current "
-                 "version's, with a rationale for the change); the older versions are kept, no longer launchable.",
+                 "version's, with a rationale for the change), calibrated as register_task's; the older versions are "
+                 "kept, no longer launchable.",
                  self.update_task, source="run",
                  input_schema={**obj, "required": ["id", "spec"], "additionalProperties": False,
                                "properties": {"id": {"type": "string"}, "spec": obj}}),
@@ -627,11 +685,13 @@ class Harness:
                  input_schema={**obj, "required": ["id"], "additionalProperties": False,
                                "properties": {"id": {"type": "string"}, "reason": {"type": "string"}}}),
             Tool("launch", "Run tasks now, concurrently, with the current skill or your candidate (edits.json "
-                 "applied): original training tasks by id (their real verifier's reward) and registered tasks by "
-                 "registry id (your check's 0/1, flagged probe: evidence for you, never a score; check_failed when "
-                 "your check crashed or wrote no reward). Each launch counts against the step's cap, both kinds; "
-                 "one whose environment failed (infra) is given back. Returns status, reward, feedback and a handle "
-                 "to its trajectory (launches/<handle>.md).", self.launch, source="run",
+                 "applied): original training tasks by id (their real verifier's reward) and your written tasks by "
+                 "registry id (your check's 0/1; check_failed when your check crashed or wrote no reward). Runs with "
+                 "the current skill are the step's batch, its scored training rollouts (each task at most once a "
+                 "step); runs with the candidate are evidence for you. Each launch counts against the step's cap, "
+                 "both kinds (written tasks at most their share); one whose environment failed (infra) is given "
+                 "back. Returns status, reward, feedback and a handle to its trajectory (launches/<handle>.md).",
+                 self.launch, source="run",
                  input_schema={**obj, "required": ["task_ids"], "additionalProperties": False,
                                "properties": {"task_ids": {"type": "array", "items": {"type": "string"}},
                                               "skill": {"type": "string", "enum": ["current", "candidate"]}}}),
@@ -876,14 +936,18 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         batch = min(size, max(0, len(training["tasks"]) - k * size)) or size
         cap = int(p["max_launches_per_step"]) if p.get("max_launches_per_step") is not None else batch
         cap = max(0, cap - len(seeded))                    # every rollout of the step counts: exactly the batch
-        reserve = p.get("min_probe_launches", "auto")
+        reserve = p.get("min_written_launches", "auto")
+        if reserve in (None, "auto") and p.get("min_probe_launches") not in (None, "auto"):
+            reserve = p["min_probe_launches"]                 # its former name
         reserve = (2 if cap >= 6 else 0) if reserve in (None, "auto") else int(reserve)
+        most = p.get("max_written_launches", "auto")
+        most = max(reserve, cap // 2) if most in (None, "auto") else max(reserve, int(most))
         records = [json.loads(f.read_text()) for f in
                    sorted(ctx.workspace.learning_material.glob("step_*/tasks/*.json"))]
         state["claude"] = bool(state.get("claude")) or any(claude_actor(r) for r in records)
         meta = st["meta"].get(str(ctx.progress.epoch - 1), "") if p.get("use_meta_skill", True) else ""
         self._evidence(ctx, st, root, meta, state["claude"])
-        harness = Harness(self, ctx, root, training, cap, skill, state["claude"], state, reserve)
+        harness = Harness(self, ctx, root, training, cap, skill, state["claude"], state, reserve, most)
         prompt = self._prompt(ctx, st, root, harness, len(training["tasks"]), training.get("kind"), size, seeded)
         (ctx.workspace.output / "learner_prompt.md").write_text(prompt)
         result, usage, reprompts = self._session(ctx, root, prompt, harness.tools(), Path(training["view"]),
@@ -897,8 +961,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
             warnings.append(f"the session left {len(filled)} of the step's {cap} launches: filled with original "
                             f"tasks ({', '.join(filled[:10])})")
         if unspent:
-            warnings.append(f"probe reserve unspent: {unspent} of {harness.reserve} launches reserved for registered "
-                            "tasks were filled with original tasks")
+            warnings.append(f"written-task reserve unspent: {unspent} of {harness.reserve} launches reserved for "
+                            "written tasks were filled with original tasks")
         if harness.left()["launches_left"] > 0:
             warnings.append(f"{harness.left()['launches_left']} launches could not be filled (no training task left "
                             "to run)")
@@ -1006,10 +1070,12 @@ class SkillOptExploreEvolver(SkillOptEvolver):
             return None
         probes = left["probe_reserve_left"]
         return (f"This step is not done: {left['launches_left']} of its {harness.cap} launches remain"
-                + (f", {probes} of them reserved for registered tasks (probes)" if probes else "") + ". A step "
+                + (f", {probes} of them reserved for your written tasks" if probes else "") + ". A step "
                 "launches exactly its number of tasks; your edits are read only once they are all launched. "
-                + ("Register probe tasks for your open hypotheses (register_task) and launch them, " if probes else "")
-                + "launch the rest (original tasks with the current skill, more probes, or candidate tests: budget() "
+                + ("Write and register training tasks for your open hypotheses (register_task) and launch them, "
+                   if probes else "")
+                + "launch the rest (original tasks or your written tasks with the current skill, or candidate tests: "
+                "budget() "
                 "says what is left), update notes.md, edits.json"
                 + " and tool_edits.json" * bool(getattr(harness.evolver, "tools_on", False))
                 + " and report.md, then finish.")
@@ -1100,6 +1166,20 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                    for h in st["history"]]
         (ev / "history.json").write_text(json.dumps(history, ensure_ascii=False, indent=1, default=str))
 
+    @staticmethod
+    def _registry_text(harness: Harness) -> str:
+        """The registry's active written tasks, each with its last scores in the batch, for the prompt."""
+        rows = []
+        for name, entry in sorted(harness.registry.items()):
+            if entry.get("retired"):
+                continue
+            v = entry["versions"][entry["active"] - 1]
+            scores = [r["reward"] for r in v["results"] if r.get("batch")][-5:]
+            rows.append(f"`{v['id']}` (base {v['spec']['base_task']}; batch scores so far: "
+                        f"{', '.join(f'{x:.0f}' for x in scores) or 'none'})")
+        return ("Your written tasks so far (active): " + "; ".join(rows) + ".") if rows else \
+            "You have written no training task yet."
+
     def _prompt(self, ctx, st: dict, root: Path, harness: Harness, n_train: int, kind: str | None, size: int,
                 seeded: list) -> str:
         from skillopt.optimizer.scheduler import build_scheduler
@@ -1111,7 +1191,8 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                   "epoch_end": " (the last of its epoch)" if ctx.progress.is_epoch_end else "",
                   "skill": f"skill/{Path(p.get('file', 'ADAPTER.md')).name}", "cap": harness.cap,
                   "edit_budget": lr, "n_train": n_train, "step_size": size, "probe_reserve": harness.reserve,
-                  "originals": harness.cap - harness.reserve,
+                  "written_most": harness.most, "originals": harness.cap - harness.reserve,
+                  "registry": self._registry_text(harness),
                   "remaining": ", ".join(ctx.progress.remaining) or "(none: every training task has run this epoch)",
                   "tools": TOOLS_TEXT if self.tools_on else "",
                   "guide": ("`skills/probe-guide.md` is this benchmark's guide to probes: read it too."

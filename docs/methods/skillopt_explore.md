@@ -2,7 +2,9 @@
 
 SkillOpt Explore is [SkillOpt](skillopt.md) with an experimenting learner. Each step, in place of SkillOpt's
 minibatch reflection and patch merge, an agentic CLI session reads the training data and the step's results, writes
-tasks that test its hypotheses about the failures, decides which tasks to run, and then writes SkillOpt's patch.
+training tasks of its own that target the failures it finds, decides which original and written tasks to run, and
+then writes SkillOpt's patch. Its written tasks are training data: calibrated before they are kept, scored by their
+checks in the step's batch, and kept for every later step.
 The rest of each step is SkillOpt's, unchanged: its update path, validation gate, slow update, meta skill, finalization
 and budgets.
 
@@ -32,24 +34,29 @@ step's rollouts are what the learner launches.
    tasks not yet run. It never sees a validation or test task, id or result other than the gate's aggregate scores,
    nor the run's state, learning material or logs.
 2. The session works with its harness tools over a task registry (below). It reviews the registry and the evidence,
-   registers or updates tasks that test specific hypotheses, launches original and registered tasks, and reads their
+   writes or updates training tasks aimed at the failures, launches original and written tasks, and reads their
    trajectories.
    - **The batch.** Original training tasks launched with the current skill are the step's batch. They run through
      the Trainer's `run_batch` with the step's adapter and are written to the step's learning material, exactly as the
      Trainer's own batch would be. They are the step's rollouts in `steps.jsonl`, and SkillOpt's step reads them.
-   - **Evidence only.** Original tasks launched with the candidate skill, and registered tasks, are evidence for the
-     learner only.
+   - **Written tasks in the batch.** A written task launched with the current skill joins the batch too, scored by its
+     check: its record is in the step's learning material (SkillOpt's fallback reflection and the later steps'
+     evidence read it) and in the step's rollout mean. `steps.jsonl` lists the step's training tasks as `tasks` and its
+     written ones apart, as `written_tasks`. A run whose check failed is no rollout.
+   - **Evidence only.** Tasks launched with the candidate skill are evidence for the learner only.
    - **Exactly a batch.** A step launches exactly `max_launches_per_step` tasks, every kind counted. The default is
      SkillOpt's batch for that step: `data.step_size`, or what the split has left for an epoch's last step. It therefore runs a batch's worth of rollouts, the same count as SkillOpt, plus the gate's
      validation runs as in SkillOpt. A launch whose environment failed is given back and its slot launched again.
-   - **The probe reserve.** `min_probe_launches` of a step's launches (`auto`: 2 when a step launches 6 or more,
-     else 0; `0` turns it off) are reserved for registered tasks. Original tasks, with either skill, can take only
-     the rest, and `budget()` says how much is left of each.
+   - **The written share.** `min_written_launches` of a step's launches (`auto`: 2 when a step launches 6 or more,
+     else 0; `0` turns it off; `min_probe_launches` is read as its former name) are reserved for written tasks:
+     original tasks, with either skill, can take only the rest. Written tasks may take at most
+     `max_written_launches` (`auto`: half the step's launches, at least the reserve), so the split's own tasks stay
+     most of the batch. `budget()` says how much is left of each.
    - **A session that stops early** is told, in the same session, what it left ("N launches remain, M of them
-     reserved for probes"), up to `max_reprompts` (default 3) times. The Evolver then fills what is still left
-     itself, with original tasks under the current skill: the epoch's next not-yet-run tasks first, then other
-     training tasks not in the step's batch. An unspent probe reserve is filled the same way, since only the
-     learner can write a probe. It is recorded as `probe_shortfall` in the step record and logged as a warning.
+     reserved for your written tasks"), up to `max_reprompts` (default 3) times. The Evolver then fills what is still
+     left itself, with original tasks under the current skill: the epoch's next not-yet-run tasks first, then other
+     training tasks not in the step's batch. An unspent reserve is filled the same way, since only the learner can
+     write a task. It is recorded as `probe_shortfall` in the step record and logged as a warning.
      The learner's `edits.json` is read only after the count is complete.
 3. It writes `edits.json`, SkillOpt's patch: `{"rationale": ..., "edits": [{"op": "append" | "insert_after" |
    "replace" | "delete", "target": ..., "content": ...}]}`. The learner never writes the skill itself.
@@ -79,24 +86,36 @@ the session. That batch counts against the step's cap, so the learner can then l
 
 | Tool | What it does |
 |---|---|
-| `list_tasks()` | The original training tasks (ids, a title, metadata, the last batch score of each one seen) and the registered tasks, active and retired, each version with its results (launches, rewards, `check_failed`, infra) |
-| `register_task(spec)` | Registers a task the learner wrote: `spec = {base_task, name, instruction, check, files?, rationale}`. Returns `probe:<name>@v1` |
-| `update_task(id, spec)` | A new version from the given fields over the active version's; older versions are kept for provenance and can no longer be launched |
+| `list_tasks()` | The original training tasks (ids, a title, metadata, the last batch score of each one seen) and the written tasks, active and retired, each version with its results (launches, rewards, `check_failed`, infra) and its batch scores |
+| `register_task(spec)` | Registers a training task the learner wrote: `spec = {base_task, name, instruction, check, reference, files?, rationale}`, calibrated before it is kept. Returns `probe:<name>@v1` |
+| `update_task(id, spec)` | A new version from the given fields over the active version's, calibrated again; older versions are kept for provenance and can no longer be launched |
 | `retire_task(id, reason?)` | The task can no longer be launched; its results stay listed |
 | `launch(task_ids, skill)` | Runs original training ids and registry ids together, concurrently, with `skill: current` or `candidate` (the skill with `edits.json` applied) |
 | `read_trajectory(handle)` | A launched run's trajectory, or a file under `evidence/`, in slices |
 | `budget()` | Launches left this step, the cap, and the run's remaining budget |
 | `check_tools()` | With a template that has tools: checks the tool changes in `tool_edits.json` (below) |
 
-A written task is a training task's environment with a new instruction and a check the learner wrote. The check is the
-task's only verifier: it runs after the agent and writes `{"reward": 0 or 1, "feedback": ...}` to `$PROBE_REWARD`. A
-check that exits non-zero, times out or writes no 0/1 reward is reported as `check_failed`, which is neither a pass
-nor a fail.
+A written task is a training task's environment with a new instruction, a check the learner wrote and its reference.
+The check is the task's only verifier: it runs after the agent and writes `{"reward": 0 or 1, "feedback": ...}` to
+`$PROBE_REWARD`. A check that exits non-zero, times out or writes no 0/1 reward is reported as `check_failed`, which
+is neither a pass nor a fail. The reference is what a correct run leaves: the final answer (text) for a task given as
+text, the workspace files (`{path: text}`) for a task in its own environment. It is never shown to the acting agent.
+
+**Calibration.** A written task is kept only if its check scores two runs with no agent correctly
+(`calibrate_task`, no launch charged, no model call): 1 on the reference (its text as the agent's answer, or its files
+written into the task's workspace over the task's own and `files`) and 0 on a blank run (no answer, the workspace as
+the task gives it). Otherwise `register_task` (or `update_task`) refuses it with what the check said on each run;
+`calibration.json` in the task's registry directory keeps the verdicts. On a Harbor task set this costs two
+environment starts and verifier runs per registered version. Calibration catches a check that accepts nothing, one
+that passes an agent that did nothing, and a reference the check does not accept; it cannot catch a reference that is
+itself wrong. The gate is the hidden validation split's alone, so a wrong written task can mislead the learner but
+never decide what is kept.
 
 Registration checks a spec before it is kept: the base task must be a training task, the name a short slug, the check
 must parse (`bash -n`, or Python's compile for a `#!...python` script), neither the check nor the instruction may
 name the base task's tests or solution (`/tests`, `/solution`, `solution/`), files must stay inside the workspace and
-outside `tests/` and `solution/`, and a rationale is required. The registry persists across steps and resumes: its
+outside `tests/` and `solution/` (the reference's files too), a reference is required (text for a task given as
+text, `{path: text}` for one in its own environment), and a rationale is required. The registry persists across steps and resumes: its
 entries live in the Evolver's state (`explore.registry` in `state/skillopt.json`, restored with the state on a
 resume) and the tasks themselves in the run's `registry/probe-<name>-v<k>/` (`spec.json`, `provenance.json` with the
 step, rationale and author session, the task, and each run's `record.json` under `runs/<step>/`).
@@ -107,34 +126,36 @@ Launch rules:
   superseded version is rejected, without saying which split an id belongs to.
 - An original task joins the step's batch once per step. It may be launched again only if its run failed for
   infrastructure reasons.
-- Exactly `max_launches_per_step` launches a step, every kind together (null: SkillOpt's batch), with the probe
-  reserve held back from original tasks. Entries beyond what is left are rejected. A launch whose environment failed
+- A written task joins the step's batch once per step, as an original task does.
+- Exactly `max_launches_per_step` launches a step, every kind together (null: SkillOpt's batch), with the written
+  tasks' reserve held back from original tasks and their share capped at `max_written_launches`. Entries beyond what is left are rejected. A launch whose environment failed
   (`infra`, after the run's own retries), or whose base task the run marked unavailable, is given back and must be
   launched again.
 - Launches run through the run's rollout machinery: the acting agent, its sandbox, the task's network policy and
   resources, retries for infrastructure failures and unscored accounting. Their cost counts toward the run's budget.
-- An original task's reward is its real verifier's. A registered task's reward is its check's, flagged `probe`. It is
-  evidence for the learner only. Neither kind enters the learning material, a step's mean, the gate, validation or any
-  report.
+- An original task's reward is its real verifier's. A written task's reward is its check's, flagged `written`. With
+  the current skill, both kinds are the step's batch: its learning material and its rollout mean. Neither enters the
+  gate, validation or an eval, which use the hidden validation and test splits only.
 
 ### The learner's task-writing skill
 
 The learner's directory holds read-only skills at `skills/`, bound into its sandbox outside `/w` and linked from
 there. `skills/write-task/SKILL.md` covers:
-- when to write a probe;
-- how to turn a failure hypothesis into a minimal task that changes one property;
-- how to write a check that verifies the hypothesis rather than accepting any answer;
-- how to keep probes small and fast, read their results, and version or retire them;
+- that a written task is training data, re-run with every later skill;
+- when to write one;
+- how to turn a failure into a minimal task that changes one property, with its correct outcome worked out first;
+- how to write a check that verifies that outcome rather than accepting any answer, and its reference;
+- calibration, and how to keep tasks small and fast, read their results, and version or retire them;
 - the anti-patterns.
 
 Its templates are under `skills/write-task/templates/`:
 
 | Template | Task | Check |
 |---|---|---|
-| `mcq/` | A multiple-choice variant (`task.md`, options A–E, distractors built from the wrong rules) | `check.sh` compares the agent's `<answer>` label with the intended one |
-| `harbor-code/` | A smaller subtask in the base task's repository | `check.sh` or `check.py` runs one targeted test |
-| `harbor-report/` | A report asking for one JSON field | `check.py` validates that field |
-| `behaviour/` | A behaviour probe | `check.sh` reads the files the agent produced |
+| `mcq/` | A multiple-choice variant (`task.md`, options A–E, distractors built from the wrong rules) | `check.sh` compares the agent's `<answer>` label with the intended one; `reference.txt` |
+| `harbor-code/` | A smaller subtask in the base task's repository | `check.sh` or `check.py` runs one targeted test; `reference/` holds the fixed file |
+| `harbor-report/` | A report asking for one JSON field | `check.py` validates that field; `reference/report.json` |
+| `behaviour/` | A behaviour task | `check.sh` reads the files the agent produced; `reference/done.txt` |
 
 `evolver.params.probe_guide` names a benchmark's own guide (relative to the run config), shown as
 `skills/probe-guide.md`. The examples point to `examples/livemath/utils/probe-guide.md` and
@@ -143,7 +164,8 @@ Its templates are under `skills/write-task/templates/`:
 `register_task` and `update_task` return warnings that never block registration. They are also kept with the version.
 They flag likely anti-patterns:
 - a check that never writes a reward of 0;
-- an instruction holding a literal the check compares against, or stating the answer a check's `EXPECTED` holds;
+- an instruction holding a literal the check compares against, the reference, or the answer a check's `EXPECTED`
+  holds;
 - a check naming paths outside the agent's working directory (`/home`, `/etc`, `/tmp`, ...);
 - an instruction that is the base task's own.
 
@@ -214,14 +236,16 @@ empty skill, so it cannot take a prompt-only seed adapter as `start_from`.
 
 - `step_NNNN/output/launches.jsonl`: every launch with its spec and result. `learner_report.md`, `learner_edits.json`,
   `learner_prompt.md` and the session's log `learner-<backend>.jsonl` are in the same directory.
-- `tools.jsonl`: every harness call and every Trainer tool call made for it (`write_task`, `run_written_tasks`,
-  `run_agent`).
-- `registry/`: every registered version with its provenance and run records.
+- `tools.jsonl`: every harness call and every Trainer tool call made for it (`write_task`, `calibrate_task`,
+  `run_written_tasks`, `run_agent`).
+- `registry/`: every registered version with its provenance, its calibration and its run records.
 - The step's record: `explore` in each `history` entry of `state/skillopt.json`, and `launches` in
   `step_result.json`'s `extra`. Both summarize the step's launches, its rollout counts (`rollouts`: `batch`,
-  `candidate`, `registered`, `total`, `seeded`, `filled`; `total` is the step's launch count), `reprompts`,
-  `filled`, `probe_reserve`, `probe_shortfall`, `warnings`, the registry's changes and the batch.
-- `steps.jsonl`: the step's batch as its `tasks` and `rollout`, `batch: launched`, and `coverage`.
+  `batch_written`, `candidate`, `registered`, `total`, `seeded`, `filled`; `total` is the step's launch count), the
+  batch's scores by kind (`batch_scores`: `original`, `written`), `reprompts`, `filled`, `probe_reserve`,
+  `written_most`, `probe_shortfall`, `warnings`, the registry's changes and the batch.
+- `steps.jsonl`: the step's training tasks as its `tasks`, its written ones as `written_tasks`, the batch's `rollout`
+  (both kinds), `batch: launched`, and `coverage` (training tasks only, with `written_tasks` counted).
 
 ## Parameters and defaults
 
@@ -232,7 +256,11 @@ empty skill, so it cannot take a prompt-only seed adapter as `start_from`.
 ## Cost and limitations
 
 - A step runs exactly `max_launches_per_step` rollouts (default: SkillOpt's batch for that step), so rollout counts
-  compare directly with SkillOpt's. The learner session comes on top, as do SkillOpt's validation and epoch-end runs.
+  compare directly with SkillOpt's. The learner session comes on top, as do SkillOpt's validation and epoch-end runs,
+  and on a Harbor task set two agent-free environment runs per written version for calibration.
+- Up to `max_written_launches` of a step's batch are the learner's own tasks, so the step's rollout mean mixes the
+  split's tasks with tasks whose checks the learner wrote; `batch_scores` keeps the two apart. A written task can be
+  easier or harder than the split's, and a wrong reference can survive calibration.
 - The learner chooses its batch, so an epoch need not cover the training split. Watch `coverage`.
 - A learner on a subscription shares the plan with the acting agent and SkillOpt's `llm` calls.
 - If the training data holds what the validation and test tasks ask (shared files, duplicated questions), the learner

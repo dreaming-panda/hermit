@@ -1,11 +1,12 @@
 # LiveMath, the shortcut-free set, with SkillOpt Explore (docs/methods/skillopt_explore.md): ../skillopt/
 # run_opencode_go_clean.yaml's splits, agent, limits, batches, budget and SkillOpt hyperparameters, with each step's
 # reflection done by an experimenting learner: an OpenCode session (DeepSeek V4.1 Flash, medium effort, the same Go
-# subscription) that reads the training questions and the step's results, keeps a registry of questions it writes
-# (a training question rephrased or narrowed, with its own check on the agent's answer: evidence only, never scored),
-# launches exactly SkillOpt's batch (40, then 29) of original and registered questions a step (its launches of
-# original questions with the current skill are the step's batch: nothing is run before the step, and at least 4
-# are its own probes), then writes SkillOpt's patch, which SkillOpt's
+# subscription) that reads the training questions and the step's results, writes training questions of its own
+# (a training question varied in one property, with its own check on the agent's answer and the reference answer,
+# calibrated before it is kept; kept across steps), launches exactly SkillOpt's batch (40, then 29) of original and
+# written questions a step (its launches with the current skill are the step's batch, the written ones scored by
+# their checks: nothing is run before the step; at least 4 and at most half are its own), then writes SkillOpt's
+# patch, which SkillOpt's
 # learning rate, gate and slow update take as before. Written tasks here are rows (local tasks): the check reads the
 # agent's answer from $PROBE_OUTPUT in a sandbox of its own; `files` are not available.
 #
@@ -46,12 +47,12 @@ evolver:
     web_search: false
     session_timeout_s: 3600
     max_launches_per_step: null                  # exactly SkillOpt's batch a step (40, then 29)
-    min_probe_launches: 4                        # of them the learner's own probes, at least
+    min_written_launches: 4                      # of them the learner's own written questions, at least
     max_reprompts: 3                             # a session that stops early is told what is left
     seed_batch: false                            # the first step's batch is the learner's too
     fallback_batch: true                         # no usable edit from the session: SkillOpt's own reflection
     expose_train_tests: false
-    probe_guide: ../utils/probe-guide.md          # LiveMath's guide to probes, beside the write-task skill
+    probe_guide: ../utils/probe-guide.md          # LiveMath's guide to written tasks, beside the write-task skill
     total_steps: 8                               # 4 epochs of two steps: the learning rate's cosine from 4 to 2
     minibatch_size: 8
     merge_batch_size: 8

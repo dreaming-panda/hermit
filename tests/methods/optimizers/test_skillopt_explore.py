@@ -99,7 +99,8 @@ def run(tmp_path, monkeypatch, script, **params):
 def spec(name, base="t00", check=CHECK, **more):
     kind = KINDS[int(base[1:]) % 4] if base[1:].isdigit() else "ALPHA"
     return {"base_task": base, "name": name, "instruction": f"Toy task again of kind {kind}.",
-            "check": check, "rationale": "does the agent follow the rule on a fresh wording?", **more}
+            "check": check, "reference": "done", "rationale": "does the agent follow the rule on a fresh wording?",
+            **more}
 
 
 def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
@@ -129,9 +130,13 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
             out = tools["launch"](task_ids=["t00", "probe:rule-probe@v1", "t09", "t13", "zzz"])
             by = {r["id"]: r for r in out["results"]}
             assert by["t00"]["kind"] == "original" and by["t00"]["status"] == "ok" and by["t00"]["reward"] == 0.0
-            assert by["t00"]["batch"] and batch_before(root, 1) == ["t00"]       # the step's batch, in its material
-            assert by["probe:rule-probe@v1"]["probe"] and by["probe:rule-probe@v1"]["status"] == "ok"
+            # the step's batch, in its material: the original and the written task, scored by its check
+            assert by["t00"]["batch"] and batch_before(root, 1) == ["probe-rule-probe-v1", "t00"]
+            assert by["probe:rule-probe@v1"]["written"] and by["probe:rule-probe@v1"]["status"] == "ok"
+            assert by["probe:rule-probe@v1"]["batch"]
             assert by["probe:rule-probe@v1"]["reward"] == 0.0 and "unsure" in by["probe:rule-probe@v1"]["feedback"]
+            again = tools["launch"](task_ids=["probe:rule-probe@v1"])["results"][0]
+            assert again["status"] == "rejected" and "batch already" in again["reason"]
             assert all(by[t]["status"] == "rejected" for t in ("t09", "t13", "zzz"))
             assert out["launches_left"] == 4 - 2
             again = tools["launch"](task_ids=["t00"])["results"][0]
@@ -139,7 +144,8 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
             text = tools["read_trajectory"](handle=by["t00"]["handle"])["text"]
             assert "training task t00" in text and "INCORRECT" in text
             (root / "edits.json").write_text(json.dumps({"edits": [{"op": "append", "content": "- RULE_ALPHA"}]}))
-            assert tools["launch"](task_ids=["probe:rule-probe"], skill="candidate")["results"][0]["reward"] == 1.0
+            candidate = tools["launch"](task_ids=["probe:rule-probe"], skill="candidate")["results"][0]
+            assert candidate["reward"] == 1.0 and not candidate["batch"]           # evidence only
             seen["step1"] = tools["budget"]()
             rules_edit(root)
             return
@@ -148,6 +154,8 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
             listed = tools["list_tasks"]()
             [entry] = listed["registered"]
             assert entry["versions"][0]["launches"] == 2 and entry["versions"][0]["rewards"] == [0.0, 1.0]
+            assert entry["versions"][0]["batch_scores"] == [0.0]
+            assert "`probe:rule-probe@v1` (base t00; batch scores so far: 0)" in prompt
             assert tools["update_task"](id="probe:rule-probe", spec={"instruction": "Again, kind ALPHA.",
                                                                      "rationale": "sharper"})["id"] == \
                 "probe:rule-probe@v2"
@@ -172,29 +180,37 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
     # the session left one launch: told so in the same session, then filled with an original task
     assert first["explore"]["reprompts"] == 3 and len(first["explore"]["filled"]) == 1
     assert first["explore"]["original"]["launched"] == 2 and first["explore"]["registered"]["launched"] == 2
-    assert first["explore"]["rollouts"] == {"batch": 2, "candidate": 0, "registered": 2, "total": 4, "seeded": 0,
-                                            "filled": 1}
+    assert first["explore"]["rollouts"] == {"batch": 2, "batch_written": 1, "candidate": 0, "registered": 2,
+                                            "total": 4, "seeded": 0, "filled": 1}
+    assert first["explore"]["batch_scores"]["written"] == [0.0] and first["explore"]["written_most"] == 2
     assert first["explore"]["registry"]["registered"] == ["probe:rule-probe@v1"]
     assert "selection_hard" in first                          # SkillOpt's validation gate ran on the learner's edit
     registry = state["explore"]["registry"]["rule-probe"]
     assert [v["id"] for v in registry["versions"]] == ["probe:rule-probe@v1", "probe:rule-probe@v2"]
     assert registry["retired"] and registry["versions"][0]["step"] == 1 and registry["versions"][1]["step"] == 2
-    # the written tasks: under the run's registry, the check only there, never scored
+    # the written tasks: under the run's registry, calibrated, the check only there; the current skill's run scored
     v1 = rundir / "registry" / "probe-rule-probe-v1"
     assert json.loads((v1 / "provenance.json").read_text())["rationale"].startswith("does the agent")
-    record = json.loads(next((v1 / "runs").glob("*/record.json")).read_text())
-    assert record["scored"] is False and record["input"]["question"].startswith("Toy task again")
+    calibration = json.loads((v1 / "calibration.json").read_text())
+    assert calibration["calibrated"] and calibration["runs"]["reference"]["reward"] == 1.0
+    assert calibration["runs"]["blank"]["reward"] == 0.0
+    record = json.loads((v1 / "runs" / "step_0001" / "record.json").read_text())
+    assert record["scored"] is True and record["input"]["question"].startswith("Toy task again")
+    assert "done" not in json.dumps(record["input"])                       # the reference never reaches the agent
+    assert json.loads((v1 / "runs" / "step_0001-2" / "record.json").read_text())["scored"] is False   # candidate
     # the step's batch is what the learner launched with the current skill: its rollouts, its material, its coverage
     steps = [json.loads(l) for l in (rundir / "steps.jsonl").read_text().splitlines()]
     batch = sorted(["t00", *first["explore"]["filled"]])
-    assert sorted(steps[0]["tasks"]) == batch and sorted(steps[0]["rollout"]["scores"]) == batch
+    assert sorted(steps[0]["tasks"]) == batch and steps[0]["written_tasks"] == ["probe-rule-probe-v1"]
+    assert sorted(steps[0]["rollout"]["scores"]) == sorted([*batch, "probe-rule-probe-v1"])
     assert steps[0]["batch"] == "launched" and steps[0]["coverage"] == {"epoch_tasks_run": 2, "training_tasks": 8,
-                                                                         "step_batch": 2}
-    assert all(len(s["tasks"]) <= 4 and set(s["rollout"]["scores"]) <= set(TRAIN) for s in steps)
+                                                                         "step_batch": 2, "written_tasks": 1}
+    written = {"probe-rule-probe-v1", "probe-rule-probe-v2"}
+    assert all(len(s["tasks"]) <= 4 and set(s["rollout"]["scores"]) <= set(TRAIN) | written for s in steps)
     index = [json.loads(l) for l in (rundir / "learning_material" / "index.jsonl").read_text().splitlines()]
-    assert [i["step"] for i in index] == [1, 2, 3, 4] and index[0]["tasks"] == 2
+    assert [i["step"] for i in index] == [1, 2, 3, 4] and index[0]["tasks"] == 3
     material = {f.stem for f in (rundir / "learning_material").rglob("tasks/*.json")}
-    assert material <= set(TRAIN)
+    assert material <= set(TRAIN) | written and "probe-rule-probe-v1" in material
     for entry in state["cache"].values():
         assert set(entry["tasks"]) <= {f"t{i:02d}" for i in range(8, 12)}
     assert json.loads((rundir / "step_0001" / "step_result.json").read_text())["extra"]["launches"]["cap"] == 4
@@ -202,6 +218,7 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
     assert len(launches) == 4 and all(json.loads(l)["step"] == 1 for l in launches)
     tools_log = (rundir / "tools.jsonl").read_text()
     assert '"tool": "launch"' in tools_log and '"tool": "register_task"' in tools_log
+    assert '"tool": "calibrate_task"' in tools_log
     assert '"tool": "run_written_tasks"' in tools_log and '"tool": "run_batch"' in tools_log
     final = (rundir / "checkout" / "ADAPTER.md").read_text()
     assert all(f"RULE_{k}" in final for k in KINDS)
@@ -260,6 +277,35 @@ def test_the_registry_survives_a_resume(tmp_path, monkeypatch):
     assert later == {"registered": ["probe:kept@v1"], "launch": "ok"}
 
 
+# a check that is calibrated (1 on the reference "done", 0 on a blank run) but breaks on any other answer
+def _breaks_otherwise(tail: str) -> str:
+    return ('o=$(cat "$PROBE_OUTPUT")\nif [ "$o" = "done" ]; then echo \'{"reward": 1}\' > "$PROBE_REWARD"\n'
+            'elif [ -z "$o" ]; then echo \'{"reward": 0}\' > "$PROBE_REWARD"\nelse ' + tail + '\nfi\n')
+
+
+def test_calibration_refuses_a_check_that_cannot_score(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    out = {}
+
+    def script(tools, root, prompt, step):
+        if step != 1:
+            return
+        for name, check, why in (
+                ("crash", "exit 3\n", "the check failed on the reference run"),
+                ("silent", "echo nothing\n", "wrote no reward file"),
+                ("always", "echo '{\"reward\": 1}' > \"$PROBE_REWARD\"\n", "passes a run that did nothing"),
+                ("never", "echo '{\"reward\": 0}' > \"$PROBE_REWARD\"\n", "does not accept the reference")):
+            with pytest.raises(ValueError, match=why):
+                tools["register_task"](spec=spec(name, check=check))
+        with pytest.raises(ValueError, match="does not accept the reference"):
+            tools["register_task"](spec={**spec("wrong-reference"), "reference": "maybe"})
+        out["listed"] = tools["list_tasks"]()["registered"]
+    _, _, rundir, _ = run(tmp_path, monkeypatch, script)
+    assert out["listed"] == []                                 # nothing refused is kept
+    said = json.loads((rundir / "registry" / "probe-always-v1" / "calibration.json").read_text())
+    assert not said["calibrated"] and said["runs"]["blank"]["reward"] == 1.0
+
+
 def test_the_cap_covers_both_kinds_and_check_failures_are_neither(tmp_path, monkeypatch):
     pytest.importorskip("skillopt")
     out = {}
@@ -267,20 +313,40 @@ def test_the_cap_covers_both_kinds_and_check_failures_are_neither(tmp_path, monk
     def script(tools, root, prompt, step):
         if step != 1:
             return
-        tools["register_task"](spec=spec("crash", check="exit 3\n"))
-        tools["register_task"](spec=spec("silent", check="echo nothing\n"))
-        tools["register_task"](spec=spec("bad-reward", check="echo '{\"reward\": 0.5}' > \"$PROBE_REWARD\"\n"))
+        tools["register_task"](spec=spec("crash", check=_breaks_otherwise("exit 3")))
+        tools["register_task"](spec=spec("silent", check=_breaks_otherwise("echo nothing")))
+        tools["register_task"](spec=spec("bad-reward", check=_breaks_otherwise(
+            "echo '{\"reward\": 0.5}' > \"$PROBE_REWARD\"")))
         out["first"] = tools["launch"](task_ids=["probe:crash", "probe:silent", "t01"])
         out["second"] = tools["launch"](task_ids=["probe:bad-reward", "t02"])
         out["budget"] = tools["budget"]()
-    run(tmp_path, monkeypatch, script, max_launches_per_step=4)
+    _, _, rundir, _ = run(tmp_path, monkeypatch, script, max_launches_per_step=4, max_written_launches=4)
     statuses = [r["status"] for r in out["first"]["results"]]
     assert statuses == ["check_failed", "check_failed", "ok"]
-    assert all(r["reward"] is None for r in out["first"]["results"][:2])
+    assert all(r["reward"] is None and not r["batch"] for r in out["first"]["results"][:2])
     second = out["second"]["results"]
     assert second[0]["status"] == "check_failed"
     assert second[1]["status"] == "rejected" and "no launch left" in second[1]["reason"]
     assert out["budget"]["launches_left"] == 0
+    steps = [json.loads(l) for l in (rundir / "steps.jsonl").read_text().splitlines()]
+    assert "written_tasks" not in steps[0]                     # a run whose check failed is no rollout
+
+
+def test_written_tasks_take_at_most_their_share(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    out = {}
+
+    def script(tools, root, prompt, step):
+        if step != 1:
+            return
+        for name in ("a", "b", "c"):
+            tools["register_task"](spec=spec(name))
+        out["launch"] = tools["launch"](task_ids=["probe:a", "probe:b", "probe:c"])
+        out["budget"] = tools["budget"]()
+    run(tmp_path, monkeypatch, script)
+    assert [r["status"] for r in out["launch"]["results"]] == ["ok", "ok", "rejected"]
+    assert "at most 2 of the step's 4" in out["launch"]["results"][2]["reason"]
+    assert out["budget"]["written_left"] == 0 and out["budget"]["originals_left"] == 2
 
 
 def test_nothing_launched_runs_the_default_batch_and_no_edit_skillopts_reflection(tmp_path, monkeypatch):
@@ -305,8 +371,16 @@ def test_nothing_launched_runs_the_default_batch_and_no_edit_skillopts_reflectio
 
 def test_validation_refuses_escapes_and_hidden_material():
     train = {"t00"}
-    ok = probes.validate(spec("fine"), train, local=False)
-    assert ok["check"] == CHECK
+    ok = probes.validate({**spec("fine"), "reference": {"src/a.py": "x = 1\n"}}, train, local=False)
+    assert ok["check"] == CHECK and ok["reference"] == {"src/a.py": "x = 1\n"}
+    assert probes.validate(spec("fine"), train, local=True)["reference"] == "done"
+    for bad, local, why in (({"reference": ""}, True, "reference"), ({"reference": {"a": "b"}}, True, "reference"),
+                            ({"reference": "done"}, False, "reference"),
+                            ({"reference": {"tests/x.py": "y"}}, False, "never under tests/"),
+                            ({"reference": {"../x.py": "y"}}, False, "without '..'")):
+        with pytest.raises(ValueError, match=why):
+            probes.validate({**spec("fine"), **bad}, train, local=local)
+        assert "reference" not in probes.validate(spec("fine"), train, local=True)["instruction"]
     for bad, why in (({"base_task": "t09"}, "not a training task"),
                      ({"files": {"../up.txt": "x"}}, "without '..'"),
                      ({"files": {"/etc/passwd": "x"}}, "without '..'"),
@@ -317,7 +391,7 @@ def test_validation_refuses_escapes_and_hidden_material():
                      ({"instruction": "Read ../solution/solve.sh first."}, "tests/ or solution/"),
                      ({"name": "Bad Name"}, "name")):
         with pytest.raises(ValueError, match=why):
-            probes.validate({**spec("fine"), **bad}, train, local=False)
+            probes.validate({**spec("fine"), "reference": {"a.txt": "x"}, **bad}, train, local=False)
     with pytest.raises(ValueError, match="files are given only"):
         probes.validate({**spec("fine"), "files": {"a.txt": "x"}}, train, local=True)
 
@@ -338,8 +412,8 @@ def _base(tmp_path: Path) -> Path:
 def test_a_harbor_written_task_has_only_its_own_check(tmp_path):
     from hermit.task import Task
     base = _base(tmp_path)
-    task = probes.harbor_task(probes.validate({**spec("p", check=CHECK), "files": {"src/a.txt": "x"}}, {"t00"},
-                                              local=False),
+    task = probes.harbor_task(probes.validate({**spec("p", check=CHECK), "files": {"src/a.txt": "x"},
+                                               "reference": {"src/a.txt": "fixed"}}, {"t00"}, local=False),
                               Task("t00", {"id": "t00", "instruction": "Fix the bug.\n", "harbor_task": base.name}),
                               base, tmp_path / "registry" / "probe-p-v1", "probe-p-v1", "score")
     where = Path(task.private["task_dir"])
@@ -352,6 +426,25 @@ def test_a_harbor_written_task_has_only_its_own_check(tmp_path):
     assert "GRADER_KEY" not in (where / "task.toml").read_text() and "timeout_sec = 600" in \
         (where / "task.toml").read_text()
     assert '"score"' in (where / "tests" / "test.sh").read_text()
+    assert "fixed" not in "".join(f.read_text(errors="replace") for f in where.rglob("*") if f.is_file())
+
+
+def test_calibration_runs_put_the_reference_or_nothing_in_place_of_the_agent(tmp_path):
+    seen = []
+
+    class Env:
+        def upload(self, source, target):
+            seen.append((target, Path(source).read_text()))
+    spec_ = {"files": {"data/in.csv": "a,b\n"}, "reference": {"src/fix.py": "fixed\n"}}
+    reference = probes.ReferencePipeline({"p": spec_}, {"p": tmp_path}, blank=False)
+    out = reference({"id": "p"}, None, environment=Env())
+    assert seen == [("data/in.csv", "a,b\n"), ("src/fix.py", "fixed\n")] and out.cost_usd == 0.0
+    seen.clear()
+    probes.ReferencePipeline({"p": spec_}, {"p": tmp_path}, blank=True)({"id": "p"}, None, environment=Env())
+    assert seen == [("data/in.csv", "a,b\n")]                  # the task as the agent finds it
+    text = {"q": {"reference": "<answer>C</answer>"}}
+    assert probes.ReferencePipeline(text, {}, blank=False)({"id": "q"}, None).output == "<answer>C</answer>"
+    assert probes.ReferencePipeline(text, {}, blank=True)({"id": "q"}, None).output == ""
 
 
 @pytest.mark.parametrize("check, reward, failed", [
@@ -599,7 +692,7 @@ def test_the_probe_reserve_holds_originals_back(tmp_path):
     assert harness.budget()["originals_left"] == 4 and harness.budget()["probe_reserve_left"] == 2
     out = harness.launch(task_ids=["t00", "t01", "t02", "t03", "t04"])
     assert [r["status"] for r in out["results"]] == ["ok"] * 4 + ["rejected"]
-    assert "reserved for registered tasks" in out["results"][4]["reason"]
+    assert "reserved for your written tasks" in out["results"][4]["reason"]
     assert out == {**out, "launches_left": 2, "originals_left": 0, "probe_reserve_left": 2}
     assert SkillOptExploreEvolver._again(harness).startswith("This step is not done: 2 of its 6 launches remain, 2 of")
 
@@ -613,7 +706,7 @@ def test_refunded_launches_are_launched_again_when_the_step_is_filled(tmp_path):
     assert ran == [["t00"], ["t01", "t02", "t03"], ["t04"]]           # t02's slot launched again, with t04
     assert filled == ["t01", "t02", "t03", "t04"] and harness.left()["launches_left"] == 0
     summary = harness.summary()
-    assert summary["rollouts"] == {"batch": 4, "candidate": 0, "registered": 0, "total": 4}
+    assert summary["rollouts"] == {"batch": 4, "batch_written": 0, "candidate": 0, "registered": 0, "total": 4}
     assert summary["given_back_infra"] == 1
 
 
@@ -632,12 +725,13 @@ def test_a_session_that_stops_early_is_told_what_is_left_then_the_step_is_filled
     trainer.llm = ScriptedModel()
     trainer.train()
     assert not [c for c in calls if "error" in c]
-    assert told[0].startswith("This step is not done: 3 of its 4 launches remain, 1 of them reserved for registered")
+    assert told[0].startswith("This step is not done: 3 of its 4 launches remain, 1 of them reserved for your "
+                              "written tasks")
     assert all(c["resumed"] == "learner-session" for c in calls if c.get("prompt", "").startswith("This step"))
     state = json.loads((tmp_path / "runs" / "skillopt_explore-toy" / "workspace" / "state" / "skillopt.json").read_text())
     first = state["history"][0]["explore"]
     assert first["reprompts"] == 2 and len(first["filled"]) == 2 and first["probe_shortfall"] == 1
-    assert any("probe reserve unspent" in w for w in first["warnings"])
+    assert any("written-task reserve unspent" in w for w in first["warnings"])
     for h in state["history"]:                               # exactly the step's launches, every step
         assert h["explore"]["rollouts"]["total"] == 4 and h["explore"]["charged"] == 4
 
@@ -693,21 +787,32 @@ def test_the_skills_are_bound_read_only_in_the_learners_sandbox(tmp_path, monkey
     assert os.readlink(tmp_path / "root" / "skills") == "/skills"
 
 
+MCQ_CHECK = "grep -q '<answer>C</answer>' \"$PROBE_OUTPUT\" && echo '{\"reward\": 1}' > \"$PROBE_REWARD\" || " \
+            "echo '{\"reward\": 0}' > \"$PROBE_REWARD\"\n"
+
+
 @pytest.mark.parametrize("change, warned", [
-    ({"check": "echo '{\"reward\": 1}' > \"$PROBE_REWARD\"\n"}, "never writes a reward of 0"),
+    ({"check": "grep -q . \"$PROBE_OUTPUT\" || true\necho '{\"reward\": 1}' > \"$PROBE_REWARD\"\n"},
+     "passes a run that did nothing"),
     ({"instruction": "Question ... reply <answer>C</answer>."}, "holds '<answer>C</answer>'"),
-    ({"check": "EXPECTED=\"C\"\n[ \"$x\" = \"$EXPECTED\" ] && r=1 || r=0\necho \"{\\\"reward\\\": $r}\" > \"$PROBE_REWARD\"\n",
+    ({"instruction": "Question ... the expected reply is <answer>C</answer> here."}, "holds the reference answer"),
+    ({"check": "x=$(grep -o '[A-E]' \"$PROBE_OUTPUT\" | tail -n 1)\nEXPECTED=\"C\"\n[ \"$x\" = \"$EXPECTED\" ] && r=1 || r=0\n"
+               "echo \"{\\\"reward\\\": $r}\" > \"$PROBE_REWARD\"\n",
       "instruction": "Question ... The correct answer is C."}, "says the answer the check expects"),
-    ({"check": "cat /home/me/notes > x\necho '{\"reward\": 0}' > \"$PROBE_REWARD\"\n"}, "outside the agent's working"),
+    ({"check": "cat /home/me/notes > x 2>/dev/null\n" + MCQ_CHECK}, "outside the agent's working"),
     ({"instruction": "Toy task 0 of kind ALPHA."}, "the base task's own"),
 ])
 def test_register_task_warns_about_likely_anti_patterns(tmp_path, change, warned):
     harness = _registering(tmp_path)
-    check = "grep -q '<answer>C</answer>' \"$PROBE_OUTPUT\" && echo '{\"reward\": 1}' > \"$PROBE_REWARD\" || " \
-            "echo '{\"reward\": 0}' > \"$PROBE_REWARD\"\n"
-    clean = harness.register_task(spec={**spec("clean", check=check), "instruction": "A variant of kind ALPHA."})
-    assert "warnings" not in clean
-    out = harness.register_task(spec={**spec("smelly", check=check), "instruction": "A variant of kind ALPHA.",
+    mcq = {"check": MCQ_CHECK, "reference": "<answer>C</answer>"}
+    clean = harness.register_task(spec={**spec("clean"), **mcq, "instruction": "A variant of kind ALPHA."})
+    assert "warnings" not in clean and clean["calibrated"]
+    if warned == "passes a run that did nothing":             # a self-confirming check: refused, not warned about
+        with pytest.raises(ValueError, match=warned):
+            harness.register_task(spec={**spec("smelly"), **mcq, **change})
+        assert "smelly" not in harness.registry
+        return
+    out = harness.register_task(spec={**spec("smelly"), **mcq, "instruction": "A variant of kind ALPHA.",
                                       **change})
     assert any(warned in w for w in out["warnings"]), out
     assert harness.registry["smelly"]["versions"][0]["warnings"] == out["warnings"]
@@ -720,7 +825,35 @@ def _registering(tmp_path):
     view = tmp_path / "view"
     (view / "t00").mkdir(parents=True)
     (view / "t00" / "instruction.md").write_text("Toy task 0 of kind ALPHA.\n")
-    tools = {"write_task": lambda spec, task_id, provenance: probes.validate(spec, {"t00"}, local=True)}
+    written = {}
+
+    def write_task(spec, task_id, provenance):
+        written[task_id] = probes.validate(spec, {"t00"}, local=True)
+
+    class Open:                                       # the check's sandbox, off (the test runs it as it is)
+        def wrap(self, command, env, **_):
+            return command, env
+
+        def close(self):
+            pass
+
+    def calibrate_task(task_id, check_timeout_s=60):
+        """The Trainer's calibration on a local task set: the check on the reference and on a blank answer."""
+        from hermit.common import RunOutput
+        from hermit.task import Task
+        runs, problems = {}, []
+        for which, answer, want in (("reference", written[task_id]["reference"], 1.0), ("blank", "", 0.0)):
+            work = tmp_path / "calibration" / task_id / which
+            work.mkdir(parents=True)
+            (work / "check").write_text(written[task_id]["check"])
+            said = probes.ProbeJudge({task_id: work}, lambda *_: Open(), check_timeout_s)(
+                Task(task_id, {"id": task_id}), RunOutput(output=answer))
+            runs[which] = {"reward": said.score, "check_failed": said.extra["check_failed"]}
+            if said.extra["check_failed"] or said.score != want:
+                problems.append(f"the check gave {said.score:.0f} on the {which} run" +
+                                (": it passes a run that did nothing" if which == "blank" else ""))
+        return {"calibrated": not problems, "runs": runs, "problems": problems}
+    tools = {"write_task": write_task, "calibrate_task": calibrate_task}
     ctx = SimpleNamespace(tools=tools, params={}, cancel=None, progress=Progress(1, 1, False),
                           workspace=SimpleNamespace(learning_material=tmp_path / "material"))
     return Harness(SkillOptExploreEvolver(), ctx, tmp_path, {"tasks": [{"id": "t00", "dir": "t00"}], "kind": "local",
@@ -737,5 +870,8 @@ def test_the_templates_parse_and_an_instantiated_probe_registers(tmp_path):
     question = (templates / "mcq" / "task.md").read_text().replace("<", "[").replace(">", "]")
     out = harness.register_task(spec={"base_task": "t00", "name": "reversed-implication", "instruction": question,
                                       "check": (templates / "mcq" / "check.sh").read_text(),
+                                      "reference": (templates / "mcq" / "reference.txt").read_text(),
                                       "rationale": "does the agent reverse the implication?"})
-    assert out["id"] == "probe:reversed-implication@v1" and "warnings" not in out
+    assert out["id"] == "probe:reversed-implication@v1" and "warnings" not in out and out["calibrated"]
+    for kind in ("harbor-code", "harbor-report", "behaviour"):    # each template shows its reference
+        assert any((templates / kind / "reference").rglob("*")), kind

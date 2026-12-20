@@ -1,9 +1,10 @@
 description: >-
   SkillOpt whose step evidence is gathered and whose patch is written by an experimenting learner, an
-  agentic CLI session that sees the training data and the step's results, keeps a registry of tasks it writes (a training
-  task's environment, a new instruction, its own check: evidence only, never scored) and launches original and
-  registered tasks within a per-step cap (its original launches with the current skill are the step's batch: the
-  Trainer runs none before the step) before it proposes the edit; SkillOpt's update path, validation gate, slow
+  agentic CLI session that sees the training data and the step's results, writes training tasks of its own (a training
+  task's environment, a new instruction, its own check and reference, calibrated before it is kept: the check gives 1
+  on the reference and 0 on a blank run) that persist across steps, and launches original and written tasks within a
+  per-step cap (its launches with the current skill are the step's batch, the written tasks' scored by their checks:
+  the Trainer runs none before the step) before it proposes the edit; SkillOpt's update path, validation gate, slow
   update and finalize unchanged. Uses the run's `llm` (ranking, slow update, meta skill, fallback) and run_agent.
 class: hermit.agent.evolver.methods.skillopt_explore.evolver:SkillOptExploreEvolver
 needs: [validation_data, llm]   # llm: SkillOpt's own calls; the learner session is `backend` below
@@ -23,8 +24,10 @@ params:
   max_launches_per_step: null # the launches of a step, exactly (the step's batch, candidate runs and registered
                               # tasks together); null: SkillOpt's batch that step (data.step_size, the epoch's last
                               # step what the split has left), SkillOpt's rollouts a step
-  min_probe_launches: auto    # of them reserved for registered tasks (probes); auto: 2 when a step launches 6 or
-                              # more, else 0; 0: no reserve
+  min_written_launches: auto  # of them reserved for the learner's written tasks; auto: 2 when a step launches 6 or
+                              # more, else 0; 0: no reserve (min_probe_launches, its former name, is read too)
+  max_written_launches: auto  # the most of them the written tasks may take; auto: half the step's launches (at least
+                              # the reserve), so the split's own tasks stay most of the batch
   max_reprompts: 3            # the session told, in the same session, what it left of its launches, at most this
                               # often; then the Evolver fills the rest with the epoch's next original tasks
   seed_batch: false           # true: the run's first step starts from SkillOpt's fixed batch (counted in the cap)
