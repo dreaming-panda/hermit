@@ -5,8 +5,12 @@ Each LiveMath task is a research-level multiple-choice question (`train/<id>/ins
 the label. A task you write is the same kind of row: its instruction replaces the question (write the `## Question`
 and `## Choices` sections), its check reads the agent's final answer from `$PROBE_OUTPUT` (copy
 `skills/write-task/templates/mcq/check.sh`), and its reference is the correct answer as the agent writes it
-(`<answer>C</answer>`). Work the variant's correct option out yourself before you write the check: a wrong label
-trains the agent toward the wrong answer.
+(`<answer>C</answer>`). Work the variant's correct option out yourself before you write the check, and write that
+work in `verification`: substitute it into the statement's equations (signs, which eigenvalue, the degenerate case of
+a parameter at 0), check the boundary cases, and say why each other option fails. Never copy the original question's
+labelled answer: a label can be wrong. For example, for −Aφ + ωφ = 0 with μ0 the lowest eigenvalue of −A, the
+λ = 0 case gives −Aφ = −ωφ, so ω = −μ0, whatever a label says. A wrong reference trains the agent toward the wrong
+answer.
 
 Write them as hard as the training questions: research-level statements about recent results, with distractors that
 differ from the correct option by one hypothesis, quantifier, constant or domain. Build a variant from the same result

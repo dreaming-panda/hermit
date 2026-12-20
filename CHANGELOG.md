@@ -192,6 +192,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   `max_written_launches` (`auto`: half) of a step's launches. They never reach validation, the gate or an eval.
   The learner is asked for written tasks at least as hard as their originals; a batch run solved in under a quarter
   of its base task's time, or a task solved in every batch run, is called likely too easy (`difficulty`).
+  The learner verifies each reference before registering it: a written task's spec needs a `verification` (its worked
+  check from the task's own statement, never an original's labelled answer; an update of the instruction or reference
+  needs a new one), and one leaning on an original's label draws a warning.
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format
   error, a verifier's `environment_failed` beside no reward, as a grader writes when the unpatched tree fails too;

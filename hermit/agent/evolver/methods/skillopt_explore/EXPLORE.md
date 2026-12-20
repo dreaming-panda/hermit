@@ -40,6 +40,14 @@ the agent solves in a fraction of its base task's time, or solves every time, is
 so (`difficulty`): make it harder with `update_task` or retire it. Easy tasks also inflate the batch's score and hide
 the failures you are trying to fix.
 
+**Verify the reference before you register.** A wrong reference trains the agent toward the wrong answer, and
+nothing after you can catch it. Work the reference out yourself from the task's own statement: substitute the
+reference into the question's equations and conditions, test the boundary and special cases, run a small computation
+where one helps (you have a shell), and for a choice, say why each other option is wrong. Never take it from an
+original task's labelled answer or its grader's feedback: a label can be wrong, and a variant changes the answer
+anyway. Write that work in the spec's `verification` (a registration without one is refused). If you cannot verify a
+reference, do not register the task: simplify the variant until you can.
+
 Before a task is kept it is calibrated, with no agent and no launch charged: the check must give 1 on your reference
 and 0 on a blank run (no answer, no change). A task that fails calibration is refused with what the check said. A
 wrong check teaches the wrong lesson, so work the correct outcome out before you write the check.
@@ -62,13 +70,13 @@ For example:
 
 - `list_tasks()`: the original training tasks and your written tasks (yours and those of earlier steps), each version
   with its launches' results and batch scores.
-- `register_task(spec)`: write a training task. spec = `{base_task, name, instruction, check, reference, files?,
-  rationale}`: the base task is a training task whose environment the new task uses; `instruction` is what the agent
+- `register_task(spec)`: write a training task. spec = `{base_task, name, instruction, check, reference,
+  verification, files?, rationale}`: the base task is a training task whose environment the new task uses; `instruction` is what the agent
   is asked instead; `check` is a script (bash, or with a `#!` line python or another interpreter) that runs after the
   agent and must write `{"reward": 0 or 1, "feedback": "..."}` to the file named by `$PROBE_REWARD`; `reference` is
-  what a correct run leaves (never shown to the agent); `rationale` states the failure the task targets and why it
-  matters. The check may not use the base task's tests or solution (they are not there). `update_task(id, spec)` makes
-  a new version (calibrated again), `retire_task(id)` retires one that no longer teaches anything.
+  what a correct run leaves (never shown to the agent); `verification` is your worked check that the reference is
+  right (above); `rationale` states the failure the task targets and why it matters. The check may not use the base task's tests or solution (they are not there). `update_task(id, spec)` makes
+  a new version (calibrated again; a new instruction or reference needs a new verification), `retire_task(id)` retires one that no longer teaches anything.
 - `launch(task_ids, skill)`: run tasks now, concurrently: original training task ids (their real grader's score) and
   registry ids `probe:<name>@v<k>` (your check's score). `skill` is `current` (the skill as it is) or `candidate`
   (the skill with your `edits.json` applied: write it first). Runs with the current skill are this step's batch

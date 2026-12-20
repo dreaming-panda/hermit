@@ -87,7 +87,7 @@ the session. That batch counts against the step's cap, so the learner can then l
 | Tool | What it does |
 |---|---|
 | `list_tasks()` | The original training tasks (ids, a title, metadata, the last batch score of each one seen) and the written tasks, active and retired, each version with its results (launches, rewards, `check_failed`, infra) and its batch scores |
-| `register_task(spec)` | Registers a training task the learner wrote: `spec = {base_task, name, instruction, check, reference, files?, rationale}`, calibrated before it is kept. Returns `probe:<name>@v1` |
+| `register_task(spec)` | Registers a training task the learner wrote: `spec = {base_task, name, instruction, check, reference, verification, files?, rationale}`, calibrated before it is kept. Returns `probe:<name>@v1` |
 | `update_task(id, spec)` | A new version from the given fields over the active version's, calibrated again; older versions are kept for provenance and can no longer be launched |
 | `retire_task(id, reason?)` | The task can no longer be launched; its results stay listed |
 | `launch(task_ids, skill)` | Runs original training ids and registry ids together, concurrently, with `skill: current` or `candidate` (the skill with `edits.json` applied) |
@@ -100,6 +100,14 @@ The check is the task's only verifier: it runs after the agent and writes `{"rew
 `$PROBE_REWARD`. A check that exits non-zero, times out or writes no 0/1 reward is reported as `check_failed`, which
 is neither a pass nor a fail. The reference is what a correct run leaves: the final answer (text) for a task given as
 text, the workspace files (`{path: text}`) for a task in its own environment. It is never shown to the acting agent.
+
+**Verification.** The learner must verify each reference before it registers the task: the spec's `verification`
+(at least 200 characters) is its worked check, from the task's own statement, that the reference is correct and every
+other option or outcome wrong (substitution, boundary and degenerate cases, a computation in its shell), never taken
+from an original task's labelled answer or grader feedback. A spec without one is refused, as is an `update_task` that
+changes the instruction or the reference without a new one; a verification that leans on an original's label draws a
+warning. The prompt, the write-task skill and the benchmarks' guides say how. The verification is the learner's own
+work, so it reduces wrong references; it does not prove them right.
 
 **Calibration.** A written task is kept only if its check scores two runs with no agent correctly
 (`calibrate_task`, no launch charged, no model call): 1 on the reference (its text as the agent's answer, or its files

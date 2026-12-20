@@ -84,6 +84,23 @@ The reference is what a correct run leaves, and the check must accept it:
 The blank run is the task as the agent finds it, with no answer and no change: the check must give 0 there. A check
 that passes the blank run passes an agent that did nothing.
 
+## Verifying the reference
+
+Do this before you register, every time. A reference that is wrong passes calibration (the check agrees with it) and
+then scores the agent's correct answers 0: it trains the wrong lesson, and nothing after you can catch it.
+
+1. Derive the reference from the task's own statement, as if you had to solve the task yourself: for a question,
+   follow the definitions and conditions it states to the answer; for code, run the reference change and the check
+   in your head or, better, on a copy in your shell.
+2. Check it against the statement: substitute it into the equations and conditions (signs, directions, the boundary
+   and degenerate cases such as a parameter at 0), and run a small computation or a numeric example where one
+   helps. For a choice, say for each other option why it is wrong.
+3. Never take the reference from an original task's labelled answer or its grader's feedback. A label can be wrong
+   (a sign or a convention slips), and a variant that changes one property often changes the answer too.
+4. Write steps 1 and 2 in the spec's `verification` (a registration without one is refused; `register_task` warns
+   when it leans on an original's label). If you cannot verify the reference, do not register the task: simplify
+   the variant until you can, or pick another failure.
+
 ## Reading the result
 
 - `ok` with reward 1 or 0: the agent's score on that task, in the step's batch. Compare its runs across skills
@@ -119,7 +136,8 @@ Copy from `templates/` and edit:
   `check.sh` looks at the files the agent produced, and `reference/done.txt`.
 
 The instruction goes in the spec's `instruction`, the check's text in `check`, the reference in `reference` (text, or
-`{path: text}` from the files under `reference/`); for a task in its own environment, extra files in `files`.
+`{path: text}` from the files under `reference/`), your worked check of it in `verification`; for a task in its own
+environment, extra files in `files`.
 
 ## Anti-patterns
 
@@ -137,8 +155,8 @@ The instruction goes in the spec's `instruction`, the check's text in `check`, t
   fails you do not know which change mattered.
 - **Nondeterministic check**: one that depends on time, randomness or the order of files. Its scores cannot be
   compared across steps.
-- **A wrong reference**: a check written to accept an answer you have not verified. Work the variant out before you
-  write the check; when unsure, make the variant simpler.
+- **A wrong reference**: a check written to accept an answer you have not verified, or one copied from an original
+  task's labelled answer. Verify it from the task's own statement (above); when unsure, make the variant simpler.
 
 `register_task` warns about the common ones (a check that never writes 0, an instruction holding the check's expected
 literal or the reference, a check reading paths outside the workspace, an instruction identical to the base task's).

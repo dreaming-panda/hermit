@@ -104,7 +104,11 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 READ_LIMIT = 50_000
 HANDLE = re.compile(r"L[0-9]{1,5}")
 REGISTRY_ID = re.compile(r"probe:([a-z0-9][a-z0-9_-]{0,47})(?:@v([0-9]{1,4}))?")
-SPEC_KEYS = {"base_task", "name", "instruction", "check", "reference", "files", "rationale"}
+SPEC_KEYS = {"base_task", "name", "instruction", "check", "reference", "verification", "files", "rationale"}
+MIN_VERIFICATION = 200           # characters of a written task's verification: a worked derivation, not a phrase
+COPIED = re.compile(r"\b(original|base task)('s)?\b[^.\n]{0,60}\b(label|labell?ed|expected|ground[- ]truth|answer key|"
+                    r"grader|feedback)\b|\b(label|expected answer|ground[- ]truth|answer key|grader)\b[^.\n]{0,60}"
+                    r"\b(of|from|for) the (original|base task)\b", re.I)
 
 
 def claude_actor(record: dict) -> bool:
@@ -200,6 +204,11 @@ def lint_probe(spec: dict, base_instruction: str | None) -> list[str]:
     reference = spec.get("reference")
     if isinstance(reference, str) and len(reference.strip()) >= 8 and reference.strip() in instruction:
         out.append("the instruction holds the reference answer: it gives it away")
+    said = str(spec.get("verification") or "")
+    if any(not re.search(r"\b(not|never|no|without|independent(ly)?|instead of|rather than)\b",
+                         said[max(0, m.start() - 40):m.start()], re.I) for m in COPIED.finditer(said)):
+        out.append("the verification leans on the original task's labelled answer: a label can be wrong; derive the "
+                   "reference from the task's own statement")
     paths = sorted({m.group(0) for m in OUTSIDE.finditer(check)})
     if paths:
         out.append(f"the check names paths outside the agent's working directory ({', '.join(paths[:3])}): use "
@@ -273,12 +282,18 @@ class Harness:
     @staticmethod
     def _spec(spec: dict) -> dict:
         if not isinstance(spec, dict):
-            raise ValueError("spec: {base_task, name, instruction, check, files?, rationale}")
+            raise ValueError("spec: {base_task, name, instruction, check, reference, verification, files?, "
+                             "rationale}")
         unknown = set(spec) - SPEC_KEYS
         if unknown:
             raise ValueError(f"unknown fields {sorted(unknown)}")
         if not str(spec.get("rationale") or "").strip():
             raise ValueError("a task needs its rationale: the hypothesis about a failure it tests, and why")
+        if len(str(spec.get("verification") or "").strip()) < MIN_VERIFICATION:
+            raise ValueError("a task needs its verification: before you register it, work out from the task's own "
+                             "statement why its reference is correct (and, for a choice, why every other option is "
+                             "wrong), checked by substitution, special cases or a computation, never taken from an "
+                             f"original task's labelled answer; at least {MIN_VERIFICATION} characters")
         return {k: spec[k] for k in SPEC_KEYS if k in spec}
 
     def register_task(self, spec: dict) -> dict:
@@ -327,6 +342,10 @@ class Harness:
         return read_regular(Path(self.training["view"]) / meta["dir"] / "instruction.md", limit=200_000)
 
     def update_task(self, id: str, spec: dict) -> dict:
+        changed = {k for k in ("instruction", "reference", "check") if k in (spec or {})}
+        if changed & {"instruction", "reference"} and "verification" not in (spec or {}):
+            raise ValueError(f"a new {' and '.join(sorted(changed & {'instruction', 'reference'}))} needs its "
+                             "verification anew: work out the reference again and give it in spec.verification")
         with self.lock:
             name, entry, old = self._resolve(id)
             given = self._spec({**{k: v for k, v in old["spec"].items() if k != "rationale"}, **(spec or {}),
@@ -695,8 +714,11 @@ class Harness:
                  "training task: its environment), name, instruction, check (a script, the task's only verifier, run "
                  "after the agent; it writes {\"reward\": 0 or 1, \"feedback\": ...} to $PROBE_REWARD), reference "
                  "(what a correct run leaves: the final answer as text for a task given as text, {path: text} files "
-                 "of the workspace for a task in its own environment; never shown to the agent), files? ({path: "
-                 "text} put in the agent's working directory), rationale (the failure it targets and why)}. Checked "
+                 "of the workspace for a task in its own environment; never shown to the agent), verification (your "
+                 "worked check, done before registering, that the reference is correct and every other option or "
+                 "outcome wrong, from the task's own statement: substitution, special cases, a computation; never "
+                 "an original task's labelled answer), files? ({path: text} put in the agent's working directory), "
+                 "rationale (the failure it targets and why)}. Checked "
                  "(the check parses; nothing of the base task's tests or solution), then calibrated with no agent: "
                  "the check must give 1 on the reference and 0 on a blank run, else it is refused with what the "
                  "check said. Its runs with the current skill are scored training rollouts of the step's batch; it "
@@ -704,7 +726,8 @@ class Harness:
                  input_schema={**obj, "required": ["spec"], "additionalProperties": False,
                                "properties": {"spec": obj}}),
             Tool("update_task", "A new version of a registered task (its spec's fields you give over the current "
-                 "version's, with a rationale for the change), calibrated as register_task's; the older versions are "
+                 "version's, with a rationale for the change; a new instruction or reference needs a new "
+                 "verification), calibrated as register_task's; the older versions are "
                  "kept, no longer launchable.",
                  self.update_task, source="run",
                  input_schema={**obj, "required": ["id", "spec"], "additionalProperties": False,

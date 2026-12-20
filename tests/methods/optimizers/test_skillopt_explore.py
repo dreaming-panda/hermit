@@ -20,6 +20,9 @@ from test_optimizer_evolvers import KINDS, TEMPLATE, ScriptedModel, make_run
 
 TRAIN = [f"t{i:02d}" for i in range(8)]
 HIDDEN = [f"t{i:02d}" for i in range(8, 16)]          # validation and test
+VERIFIED = ("Worked out from the task's own statement: the rule for this kind is RULE_<kind>, so a correct run answers "
+            "'done'; substituting the other answers into the statement fails the stated condition, and the blank and "
+            "boundary cases give nothing to score.")
 CHECK = """#!/bin/bash
 if [ "$(cat "$PROBE_OUTPUT")" = "done" ]; then echo '{"reward": 1, "feedback": "solved"}' > "$PROBE_REWARD"
 else echo '{"reward": 0, "feedback": "unsure"}' > "$PROBE_REWARD"; fi
@@ -99,8 +102,8 @@ def run(tmp_path, monkeypatch, script, **params):
 def spec(name, base="t00", check=CHECK, **more):
     kind = KINDS[int(base[1:]) % 4] if base[1:].isdigit() else "ALPHA"
     return {"base_task": base, "name": name, "instruction": f"Toy task again of kind {kind}.",
-            "check": check, "reference": "done", "rationale": "does the agent follow the rule on a fresh wording?",
-            **more}
+            "check": check, "reference": "done", "verification": VERIFIED,
+            "rationale": "does the agent follow the rule on a fresh wording?", **more}
 
 
 def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
@@ -122,6 +125,9 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
                 tools["register_task"](spec=spec("bad", check="cat /solution/answer.txt\n"))
             with pytest.raises(ValueError, match="rationale"):
                 tools["register_task"](spec={**spec("bad"), "rationale": ""})
+            for short in ("", "it is C"):                  # no worked verification: refused before anything runs
+                with pytest.raises(ValueError, match="needs its verification"):
+                    tools["register_task"](spec={**spec("bad"), "verification": short})
             assert tools["register_task"](spec=spec("rule-probe"))["id"] == "probe:rule-probe@v1"
             with pytest.raises(ValueError, match="update_task"):
                 tools["register_task"](spec=spec("rule-probe"))
@@ -156,7 +162,11 @@ def test_learner_registers_launches_and_edits(tmp_path, monkeypatch):
             assert entry["versions"][0]["launches"] == 2 and entry["versions"][0]["rewards"] == [0.0, 1.0]
             assert entry["versions"][0]["batch_scores"] == [0.0]
             assert "`probe:rule-probe@v1` (base t00; batch scores so far: 0)" in prompt
+            with pytest.raises(ValueError, match="needs its verification anew"):
+                tools["update_task"](id="probe:rule-probe", spec={"instruction": "Again, kind ALPHA.",
+                                                                  "rationale": "sharper"})
             assert tools["update_task"](id="probe:rule-probe", spec={"instruction": "Again, kind ALPHA.",
+                                                                     "verification": VERIFIED,
                                                                      "rationale": "sharper"})["id"] == \
                 "probe:rule-probe@v2"
             out = tools["launch"](task_ids=["probe:rule-probe@v1", "probe:rule-probe@v2"])
@@ -801,6 +811,8 @@ MCQ_CHECK = "grep -q '<answer>C</answer>' \"$PROBE_OUTPUT\" && echo '{\"reward\"
       "instruction": "Question ... The correct answer is C."}, "says the answer the check expects"),
     ({"check": "cat /home/me/notes > x 2>/dev/null\n" + MCQ_CHECK}, "outside the agent's working"),
     ({"instruction": "Toy task 0 of kind ALPHA."}, "the base task's own"),
+    ({"verification": VERIFIED + " The original's labelled answer was C too, so C is right."},
+     "leans on the original task's labelled answer"),
 ])
 def test_register_task_warns_about_likely_anti_patterns(tmp_path, change, warned):
     harness = _registering(tmp_path)
@@ -871,6 +883,7 @@ def test_the_templates_parse_and_an_instantiated_probe_registers(tmp_path):
     out = harness.register_task(spec={"base_task": "t00", "name": "reversed-implication", "instruction": question,
                                       "check": (templates / "mcq" / "check.sh").read_text(),
                                       "reference": (templates / "mcq" / "reference.txt").read_text(),
+                                      "verification": VERIFIED,
                                       "rationale": "does the agent reverse the implication?"})
     assert out["id"] == "probe:reversed-implication@v1" and "warnings" not in out and out["calibrated"]
     for kind in ("harbor-code", "harbor-report", "behaviour"):    # each template shows its reference
@@ -890,3 +903,11 @@ def test_a_written_task_the_agent_solves_easily_is_called_too_easy(tmp_path):
     harness.registry["easy"] = {"active": 1, "versions": [{"id": "probe:easy@v1", "spec": {"base_task": "t00"},
                                                            "results": [{"batch": True, "reward": 1.0}] * 2}]}
     assert "always solved: too easy" in SkillOptExploreEvolver._registry_text(harness)
+
+
+def test_a_verification_that_disowns_the_label_is_not_warned_about(tmp_path):
+    harness = _registering(tmp_path)
+    mcq = {"check": MCQ_CHECK, "reference": "<answer>C</answer>", "instruction": "A variant of kind ALPHA."}
+    out = harness.register_task(spec={**spec("fine"), **mcq, "verification": VERIFIED +
+                                      " Derived independently of the original's labelled answer."})
+    assert "warnings" not in out

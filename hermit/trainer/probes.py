@@ -237,7 +237,8 @@ def validate(spec: dict, train: set, *, local: bool) -> dict:
     if not isinstance(spec, dict):
         raise ValueError("a written task is an object {base_task, name, instruction, check, reference, files?, "
                          "rationale}")
-    unknown = set(spec) - {"base_task", "name", "instruction", "check", "files", "rationale", "reference"}
+    unknown = set(spec) - {"base_task", "name", "instruction", "check", "files", "rationale", "reference",
+                           "verification"}
     if unknown:
         raise ValueError(f"unknown fields {sorted(unknown)}")
     base = str(spec.get("base_task") or "")
@@ -286,7 +287,8 @@ def validate(spec: dict, train: set, *, local: bool) -> dict:
         if sum(len(t) for t in reference.values()) > MAX_FILES:
             raise ValueError(f"reference: at most {MAX_FILES} characters in all")
     return {"base_task": base, "name": name, "instruction": instruction, "check": check, "files": dict(files),
-            "reference": reference, "rationale": str(spec.get("rationale") or "")}
+            "reference": reference, "rationale": str(spec.get("rationale") or ""),
+            **({"verification": str(spec["verification"])} if spec.get("verification") else {})}
 
 
 def _without_env(text: str) -> str:

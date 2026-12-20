@@ -4,7 +4,9 @@ Each task is a work request on a Python repository under `/workspace` in its own
 refactor, ...), scored by hidden checks; the agent's network reaches only its model. A task you write uses the base
 task's environment (the same repository and image) with your instruction and your check, which runs as the verifier
 in that container, after the agent, from its working directory, and its reference: the files a correct change leaves
-(`{path: text}`, whole files), which calibration writes over the repository's before it runs the check. Copy
+(`{path: text}`, whole files), which calibration writes over the repository's before it runs the check. Verify
+the reference before you register: apply it to a copy of the repository in your shell when you can, run the check's
+test on it, and write what you ran and saw in `verification`. Copy
 `skills/write-task/templates/harbor-code/`.
 
 Write them as hard as the training tasks: in the same repository, on code as involved as the original's (the same
