@@ -190,6 +190,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   them as `written_tasks`, apart from its training `tasks` and `coverage`), and it stays in the registry for every
   later step. Written tasks take at least `min_written_launches` (formerly `min_probe_launches`) and at most
   `max_written_launches` (`auto`: half) of a step's launches. They never reach validation, the gate or an eval.
+  The learner is asked for written tasks at least as hard as their originals; a batch run solved in under a quarter
+  of its base task's time, or a task solved in every batch run, is called likely too easy (`difficulty`).
 
 - The unavailable-task memo: a task whose environment fails deterministically (its image did not build, an exec format
   error, a verifier's `environment_failed` beside no reward, as a grader writes when the unpatched tree fails too;

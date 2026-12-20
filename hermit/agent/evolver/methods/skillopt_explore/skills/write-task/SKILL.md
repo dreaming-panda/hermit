@@ -40,6 +40,26 @@ Do not write a copy of an original task: launch the original instead.
    training task.
 4. Make the task small and fast: one question, one function, one field.
 
+## Make it hard
+
+A task the agent always solves teaches nothing: its runs score 1 with every skill, so they cannot show a failure or
+an edit fixing it, and they raise the batch's score over the failures you are after. Write each task at least as hard
+as the original it comes from:
+
+- Keep the original's depth: the same kind of object, the same number of reasoning steps, the same amount of code to
+  read or change, the same length of work. Change the one property the failure is about and nothing that makes the
+  task easier.
+- Keep the original's traps: distractors as close to the correct option as the original's (the same statement with
+  one hypothesis dropped, one quantifier swapped, one constant changed), a bug as well hidden as the original's.
+- Never replace the original's content with a textbook fact or a toy example the agent knows by heart: a variant of
+  a research-level question is still research-level.
+- Aim for the failure: the current skill should get the task wrong at least some of the time. If its first batch run
+  is solved quickly, the launch result says it looks too easy (`difficulty`); make it harder (`update_task`) or retire
+  it.
+
+A quick test before you register: would the agent need as long, and be as likely to slip, as on the original it
+failed? If not, it is too easy.
+
 ## Writing the check and its reference
 
 The check runs after the agent (as the task's verifier) and writes `{"reward": 0 or 1, "feedback": "..."}` to
@@ -103,6 +123,9 @@ The instruction goes in the spec's `instruction`, the check's text in `check`, t
 
 ## Anti-patterns
 
+- **Too easy**: a variant that drops what made the original hard (a textbook fact in place of a recent result, a toy
+  function in place of the repository's code, obvious distractors). The agent solves it in seconds and every time; it
+  teaches nothing and inflates the batch's score.
 - **Self-confirming check**: `echo '{"reward": 1}' > "$PROBE_REWARD"` whatever the agent did, or a check that only
   tests that an answer exists. Calibration refuses it (it passes the blank run).
 - **Leaking the answer**: the instruction contains what the check expects ("the answer is C", the expected value of

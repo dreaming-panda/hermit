@@ -111,6 +111,13 @@ that passes an agent that did nothing, and a reference the check does not accept
 itself wrong. The gate is the hidden validation split's alone, so a wrong written task can mislead the learner but
 never decide what is kept.
 
+**Difficulty.** The prompt, the write-task skill and the benchmarks' guides ask for written tasks at least as hard as
+the originals they come from (the same depth and traps, one property changed, never an easier or textbook stand-in),
+aimed at tasks the current skill fails. A written task's batch run that is solved in under a quarter of its base
+task's last batch time, or solved in every batch run so far, carries a `difficulty` note in its launch result
+("likely too easy: ... make it harder or retire it"); `list_tasks` shows each version's batch scores and times, and
+the prompt marks a task always solved as too easy. Nothing is refused for being easy: the note is advice.
+
 Registration checks a spec before it is kept: the base task must be a training task, the name a short slug, the check
 must parse (`bash -n`, or Python's compile for a `#!...python` script), neither the check nor the instruction may
 name the base task's tests or solution (`/tests`, `/solution`, `solution/`), files must stay inside the workspace and

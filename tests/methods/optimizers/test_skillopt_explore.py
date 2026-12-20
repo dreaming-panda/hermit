@@ -875,3 +875,18 @@ def test_the_templates_parse_and_an_instantiated_probe_registers(tmp_path):
     assert out["id"] == "probe:reversed-implication@v1" and "warnings" not in out and out["calibrated"]
     for kind in ("harbor-code", "harbor-report", "behaviour"):    # each template shows its reference
         assert any((templates / kind / "reference").rglob("*")), kind
+
+
+def test_a_written_task_the_agent_solves_easily_is_called_too_easy(tmp_path):
+    harness, _ = _harness(tmp_path, {}, cap=4, reserve=0)
+    harness.state.update(seen={"t00": 0.0}, walls={"t00": 120.0})
+    version = {"spec": {"base_task": "t00"}, "results": []}
+    hint = harness._difficulty(version, 1.0, 8.0)
+    assert "likely too easy" in hint and "solved in 8 s" in hint and "took 120 s and was failed" in hint
+    assert harness._difficulty(version, 0.0, 8.0) is None                  # failed: the failure it targets
+    assert harness._difficulty(version, 1.0, 100.0) is None                # solved, as long as its base
+    version["results"].append({"batch": True, "reward": 1.0})
+    assert "solved in all 2 of its batch runs" in harness._difficulty(version, 1.0, 100.0)
+    harness.registry["easy"] = {"active": 1, "versions": [{"id": "probe:easy@v1", "spec": {"base_task": "t00"},
+                                                           "results": [{"batch": True, "reward": 1.0}] * 2}]}
+    assert "always solved: too easy" in SkillOptExploreEvolver._registry_text(harness)

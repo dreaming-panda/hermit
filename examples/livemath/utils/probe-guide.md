@@ -8,6 +8,12 @@ and `## Choices` sections), its check reads the agent's final answer from `$PROB
 (`<answer>C</answer>`). Work the variant's correct option out yourself before you write the check: a wrong label
 trains the agent toward the wrong answer.
 
+Write them as hard as the training questions: research-level statements about recent results, with distractors that
+differ from the correct option by one hypothesis, quantifier, constant or domain. Build a variant from the same result
+as the failed question (change one property of its statement), never from a textbook fact: the agent answers a
+standard fact (fd <= pd, a classical inequality) in seconds, which teaches nothing. A good variant takes the agent as
+long as the original and it can fail it.
+
 What usually goes wrong, and the task that targets it:
 
 - **The strongest-statement trap.** The options are nested claims (weaker and stronger versions of the same result),

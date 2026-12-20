@@ -32,6 +32,14 @@ check's reward the agent's score, and it stays in the registry for every later s
 targeted training tasks that shows whether an edit fixed a failure and whether a later edit broke it again. This run's
 tasks are {kind}.
 
+**Make them hard.** A written task teaches something only if the agent can fail it. Write each one at least as hard
+as the original it comes from: the same depth, the same kind of reasoning, the same length of work, distractors or
+traps as subtle as the original's. Change the one property the failure is about; never simplify the rest, and never
+swap the original's content for an easier, better-known fact. Aim for tasks the current skill fails: a written task
+the agent solves in a fraction of its base task's time, or solves every time, is too easy, and its launch result says
+so (`difficulty`): make it harder with `update_task` or retire it. Easy tasks also inflate the batch's score and hide
+the failures you are trying to fix.
+
 Before a task is kept it is calibrated, with no agent and no launch charged: the check must give 1 on your reference
 and 0 on a blank run (no answer, no change). A task that fails calibration is refused with what the check said. A
 wrong check teaches the wrong lesson, so work the correct outcome out before you write the check.
@@ -85,9 +93,10 @@ are filled with the epoch's next original tasks.
    `list_tasks()`. Launch original tasks with the current skill (prefer those not yet run this epoch; cover the kinds
    of task you have not seen) and read the failures. Write down in `notes.md` what the agent does wrong, on which
    kinds of task, and what instruction would change it.
-2. For each failure you can name, write a training task that targets it (review the registry first: re-launch the
-   written tasks of failures still open, update or retire the ones that no longer teach anything). Launch your
-   written tasks with the current skill: their scores are part of the batch and show how often the failure happens.
+2. For each failure you can name, write a training task that targets it, at least as hard as the original (review
+   the registry first: re-launch the written tasks of failures still open, make harder or retire the ones the agent
+   always solves). Launch your written tasks with the current skill: their scores are part of the batch and show how
+   often the failure happens. A written task the current skill solves easily is too easy: harden it.
 3. Use the remaining launches: more original tasks, more written tasks, and candidate tests (`skill: candidate`) on
    the failing original and written tasks to see whether your edit fixes them.
 4. Write `edits.json` (and, for tools, `tool_edits.json`): SkillOpt's patch, `{"rationale": "...", "edits": [{"op": "append" | "insert_after" |

@@ -7,6 +7,10 @@ in that container, after the agent, from its working directory, and its referenc
 (`{path: text}`, whole files), which calibration writes over the repository's before it runs the check. Copy
 `skills/write-task/templates/harbor-code/`.
 
+Write them as hard as the training tasks: in the same repository, on code as involved as the original's (the same
+module, a bug as well hidden, a change touching as many places), never a toy function the agent fixes in one edit. A
+good task takes the agent about as long as the original, and it can fail it.
+
 What usually goes wrong, and the task that targets it:
 
 - **The agent stops before verifying.** It edits code and finishes without running anything. Task: a small change in

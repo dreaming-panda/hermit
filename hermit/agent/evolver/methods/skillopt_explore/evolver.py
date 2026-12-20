@@ -358,7 +358,8 @@ class Harness:
                    "rationale": str(active["spec"].get("rationale") or "")[:500],
                    "instruction": clip_middle(str(active["spec"].get("instruction") or ""), 400),
                    "versions": [{"id": v["id"], "step": v["step"], **_tally(v["results"]),
-                                 "batch_scores": [r["reward"] for r in v["results"] if r.get("batch")]}
+                                 "batch_scores": [r["reward"] for r in v["results"] if r.get("batch")],
+                                 "batch_wall_s": [r.get("wall_s") for r in v["results"] if r.get("batch")]}
                                 for v in entry["versions"]]}
             (retired if entry.get("retired") else registered).append(row)
         return {"original": {"count": len(original), "view": "train/", "kind": self.training.get("kind"),
@@ -539,7 +540,8 @@ class Harness:
             else:
                 answer = {"status": "ok" if row.get("status") == "ok" else "agent_error",
                           "reward": float((row.get("judge") or {}).get("score") or 0.0),
-                          "feedback": str((row.get("judge") or {}).get("feedback") or row.get("error") or "")[-3000:]}
+                          "feedback": str((row.get("judge") or {}).get("feedback") or row.get("error") or "")[-3000:],
+                          **({"wall_s": row["wall_s"]} if row.get("wall_s") is not None else {})}
             handle = None
             if row is not None and skill == "current":       # its record in the step's learning material
                 from hermit.isolate import _safe
@@ -556,6 +558,8 @@ class Harness:
                     self.batch[tid] = answers[i]
                     if answer.get("reward") is not None:
                         self.state.setdefault("seen", {})[tid] = answer["reward"]
+                        if answer.get("wall_s") is not None:
+                            self.state.setdefault("walls", {})[tid] = answer["wall_s"]
             self._log(skill, "original", {"task_id": tid}, answers[i])
         results = {str(r.get("id")): r for r in (done["registered"].get("results") or [])} \
             if registered and "registered" not in failed else {}
@@ -585,12 +589,18 @@ class Harness:
                                         f"written task {rid} (base {version['spec']['base_task']}): its check "
                                         f"said {answer['status']}", answer)
             in_batch = bool(r is not None and r.get("batch"))
+            wall = r.get("wall_s") if r is not None else None
+            with self.lock:
+                hint = self._difficulty(version, answer.get("reward") if in_batch else None, wall)
             answers[i] = {"index": i, "id": rid, "kind": "registered", "base_task": version["spec"]["base_task"],
                           "written": True, "batch": in_batch, **answer,
+                          **({"wall_s": wall} if wall is not None else {}),
+                          **({"difficulty": hint} if hint else {}),
                           **({"handle": handle, "trajectory": f"launches/{handle}.md"} if handle else {})}
             with self.lock:
                 version["results"].append({"step": ctx.progress.step, "skill": skill, "status": answer["status"],
                                            "reward": answer.get("reward"), "batch": in_batch,
+                                           **({"wall_s": wall} if wall is not None else {}),
                                            **({"handle": handle} if handle else {})})
                 if skill == "current":
                     self.batch[version["id"]] = answers[i]
@@ -599,6 +609,25 @@ class Harness:
             self._log(skill, "registered", {"id": rid, "task_id": version["task_id"],
                                             "rationale": version["spec"].get("rationale")},
                       {**answers[i], **({"record": r.get("record")} if r else {})})
+
+    def _difficulty(self, version: dict, reward: float | None, wall: float | None) -> str | None:
+        """A written task that looks too easy to teach anything, said with its batch run: solved, and in a fraction of
+        its base task's time, or solved in every batch run so far."""
+        if reward is None or reward < 1.0:
+            return None
+        base = version["spec"]["base_task"]
+        base_wall, base_reward = (self.state.get("walls") or {}).get(base), (self.state.get("seen") or {}).get(base)
+        solved = [x["reward"] for x in version["results"] if x.get("batch")] + [reward]
+        said = []
+        if wall is not None and base_wall and wall < 0.25 * float(base_wall):
+            said.append(f"solved in {wall:.0f} s, while its base task {base} took {float(base_wall):.0f} s"
+                        + (" and was failed" if base_reward == 0 else ""))
+        if len(solved) >= 2 and all(x >= 1.0 for x in solved):
+            said.append(f"solved in all {len(solved)} of its batch runs")
+        if not said:
+            return None
+        return ("likely too easy (" + "; ".join(said) + "): a task the agent always solves teaches nothing. Make it "
+                "as hard as its base task (update_task) or retire it")
 
     def _refund(self, kind: str) -> None:
         with self.lock:
@@ -1175,8 +1204,10 @@ class SkillOptExploreEvolver(SkillOptEvolver):
                 continue
             v = entry["versions"][entry["active"] - 1]
             scores = [r["reward"] for r in v["results"] if r.get("batch")][-5:]
+            easy = len(scores) >= 2 and all(x >= 1.0 for x in scores)
             rows.append(f"`{v['id']}` (base {v['spec']['base_task']}; batch scores so far: "
-                        f"{', '.join(f'{x:.0f}' for x in scores) or 'none'})")
+                        f"{', '.join(f'{x:.0f}' for x in scores) or 'none'}"
+                        + ("; always solved: too easy, make it harder or retire it" if easy else "") + ")")
         return ("Your written tasks so far (active): " + "; ".join(rows) + ".") if rows else \
             "You have written no training task yet."
 
