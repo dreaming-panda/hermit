@@ -911,3 +911,26 @@ def test_a_verification_that_disowns_the_label_is_not_warned_about(tmp_path):
     out = harness.register_task(spec={**spec("fine"), **mcq, "verification": VERIFIED +
                                       " Derived independently of the original's labelled answer."})
     assert "warnings" not in out
+
+
+def test_the_slow_update_compares_the_splits_tasks_only(tmp_path, monkeypatch):
+    """Written tasks run in the batches are in SkillOpt's seen tasks; the epoch end's comparison (slow update, meta
+    skill) samples the training split's own (all of them here: more samples than tasks), never a written task."""
+    pytest.importorskip("skillopt")
+
+    def script(tools, root, prompt, step):
+        if not tools["list_tasks"]()["registered"]:
+            tools["register_task"](spec=spec("kept"))
+        tools["launch"](task_ids=["probe:kept@v1", "t00", "t01", "t02"])
+        rules_edit(root)
+    _, calls, rundir, _ = run(tmp_path, monkeypatch, script, slow_update_samples=50)
+    steps = [json.loads(l) for l in (rundir / "steps.jsonl").read_text().splitlines()]
+    assert [s["status"] for s in steps] == ["done"] * 4, [s.get("evolver") for s in steps]
+    state = json.loads((rundir / "workspace" / "state" / "skillopt.json").read_text())
+    assert state["history"][3]["slow_update"] not in (None, "inject_placeholder")      # epoch 2's ran
+    assert any(k.startswith("probe-") for k in state["tasks"])                            # seen, but not compared
+    compared = json.loads((rundir / "tools.jsonl").read_text().splitlines()[-1]) and [
+        json.loads(l)["arguments"] for l in (rundir / "tools.jsonl").read_text().splitlines()
+        if json.loads(l)["tool"] == "run_agent"]
+    assert compared and all(not str(t).startswith("probe") for a in compared for t in
+                            (a if isinstance(a, dict) else json.loads(a)).get("task_ids", []))

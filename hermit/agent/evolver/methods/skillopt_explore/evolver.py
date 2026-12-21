@@ -910,6 +910,14 @@ class SkillOptExploreEvolver(SkillOptEvolver):
         result.extra = {**(result.extra or {}), "launches": summary}
         return result
 
+    def _compare(self, ctx, prev: str, curr: str, st: dict):
+        """SkillOpt's comparison of two skills (the slow update's and the meta skill's pairs) on a sample of the
+        training split's own tasks: the learner's written tasks, seen in the batches, are left out (run_agent runs
+        only the split's tasks, and a written task's check is no comparison of the split's)."""
+        train = {str(t["id"]) for t in ctx.tools["training_tasks"]()["tasks"]}
+        kept = {k: v for k, v in st["tasks"].items() if str(k) in train}
+        return super()._compare(ctx, prev, curr, {**st, "tasks": kept})
+
     @staticmethod
     def _batch_ids(ctx) -> list[str]:
         """The step's batch so far: the tasks in its learning material."""
